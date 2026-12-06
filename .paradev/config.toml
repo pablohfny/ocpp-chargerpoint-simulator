@@ -1,0 +1,9 @@
+[install]
+run = ["go mod download"]
+
+[setup]
+run = ["./.paradev/setup.sh"]
+
+[terminals.dev]
+run = "make run"
+default = true
