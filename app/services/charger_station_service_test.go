@@ -51,3 +51,38 @@ func TestProcessStopRemoteTransactionCallMalformedPayloadRejects(t *testing.T) {
 		t.Fatalf("expected Rejected for malformed payload, got %v", status)
 	}
 }
+
+// A RemoteStartTransaction that arrives while the connector already runs a
+// session the charger started itself (auto-charge) is refused, and the session
+// goes on: the simulator used to drop the connector back to Available.
+func TestProcessStartRemoteTransactionCallKeepsRunningSession(t *testing.T) {
+	service, messages := newStopTestService()
+	point := service.GetStation().GetPoint(1)
+	point.SetStatus(entities.StatusPreparing)
+	if err := point.SetCurrentTransaction(193816439); err != nil {
+		t.Fatalf("could not set the running transaction: %v", err)
+	}
+
+	service.processStartRemoteTransactionCall(entities.Message{
+		Type:    2,
+		ID:      "call-3",
+		Action:  "RemoteStartTransaction",
+		Payload: map[string]any{"connectorId": float64(1), "idTag": "VID:AABBCC112233"},
+	})
+
+	result := <-messages
+	if status := result.Payload["status"]; status != "Rejected" {
+		t.Fatalf("expected Rejected while a session runs, got %v", status)
+	}
+	if point.Status != entities.StatusPreparing {
+		t.Fatalf("expected the connector to stay Preparing, got %v", point.Status)
+	}
+	if point.CurrentTransaction != 193816439 {
+		t.Fatalf("expected the session to be kept, got %v", point.CurrentTransaction)
+	}
+	select {
+	case extra := <-messages:
+		t.Fatalf("expected no status change to be sent, got %v %v", extra.Action, extra.Payload)
+	default:
+	}
+}
