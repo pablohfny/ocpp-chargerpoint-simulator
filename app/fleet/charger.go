@@ -137,6 +137,7 @@ func newCharger(definition entities.ChargerDefinition, options Options) *Charger
 			Sent:       charger.sent,
 			OnConnect:  charger.service.ConnectionMessages,
 			CallFailed: func(call entities.Message, _ error) { charger.service.CallFailed(call) },
+			Outgoing:   charger.shape,
 		},
 	})
 
@@ -388,7 +389,9 @@ func (c *Charger) process(message entities.Message) {
 
 	switch message.Type {
 	case entities.MessageTypeCall:
-		c.service.ProcessCall(message)
+		if !c.misbehave(message) {
+			c.service.ProcessCall(message)
+		}
 	case entities.MessageTypeCallResult:
 		c.service.ProcessResult(message)
 	case entities.MessageTypeCallError:

@@ -320,6 +320,10 @@ func validateSimulation(s entities.SimulationSnapshot) error {
 			return errors.New("rates must be between 0 and 1")
 		}
 	}
+	if b := s.ChargingBehavior; b.MeterIncrementIntervalSec < 0 || b.MeterIncrementIntervalSec > 3600 ||
+		b.EVDisconnectProbability < 0 || b.EVDisconnectProbability > 1 {
+		return errors.New("meterIncrementIntervalSec must be 0 to 3600 and evDisconnectProbability 0 to 1")
+	}
 	d := s.Delays
 	for _, delay := range []int{
 		d.BootNotificationDelayMs, d.AuthorizationDelayMs, d.StartTransactionDelayMs,

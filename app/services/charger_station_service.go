@@ -5,6 +5,7 @@ import (
 	"EV-Client-Simulator/app/domain/factories"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"strconv"
 	"sync"
 	"time"
@@ -39,6 +40,7 @@ func NewChargerStationSerice(station *entities.ChargerStation, messageChannel ch
 	for _, point := range station.ChargerPoints {
 		point := point
 		point.OnAutoPause(func() { service.sendStatus(point) })
+		point.SetBehaviorProvider(service.simulationService.GetChargingBehavior)
 	}
 
 	return service
@@ -324,7 +326,9 @@ func (service *ChargerStationService) processAuthorizeResult(call entities.Messa
 	}
 
 	idTag, _ := call.Payload["idTag"].(string)
-	service.sendMessage(factories.CreateStartTransactionCall(call.ConnectorId, idTag))
+	start := factories.CreateStartTransactionCall(call.ConnectorId, idTag)
+	start.Payload["timestamp"] = time.Now().UTC().Format(time.RFC3339)
+	service.sendMessage(start)
 }
 
 func (service *ChargerStationService) processStartTransactionResult(call entities.Message, result entities.Message) {
@@ -368,6 +372,7 @@ func (service *ChargerStationService) processStartTransactionResult(call entitie
 
 // runCharge takes an accepted transaction from Preparing to its end.
 func (service *ChargerStationService) runCharge(point *entities.ChargerPoint, transactionId int, txSettings entities.TransactionSettings) {
+	prepared := point.Session()
 	// Stay in Preparing for configured duration before transitioning to Charging
 	if txSettings.PreparingDurationSec > 0 {
 		if !service.sleep(time.Duration(txSettings.PreparingDurationSec) * time.Second) {
@@ -375,18 +380,30 @@ func (service *ChargerStationService) runCharge(point *entities.ChargerPoint, tr
 		}
 	}
 
-	if err := point.StartChargingWithSettings(txSettings); err != nil {
-		service.reportError(err)
-		point.RemoveCurrentTransaction()
-		point.SetStatus(entities.StatusFinishing)
-		service.sendStatus(point)
+	// A power loss or a hard reset ended this run while it was preparing.
+	if point.Session() != prepared || point.Transaction() != transactionId {
 		return
+	}
+
+	// A stop received while preparing stands: the loop below closes the
+	// transaction instead of charging.
+	stopped := point.GetStatus() == entities.StatusFinishing
+	if !stopped {
+		if err := point.StartChargingWithSettings(txSettings); err != nil {
+			service.reportError(err)
+			point.RemoveCurrentTransaction()
+			point.SetStatus(entities.StatusFinishing)
+			service.sendStatus(point)
+			return
+		}
 	}
 	session := point.Session()
 
-	service.sendStatus(point)
-	if snapshot := point.Snapshot(); snapshot.Status == entities.StatusCharging {
-		service.sendMessage(factories.CreateMeterValuesCall(point.ID, transactionId, snapshot.MeterValue, snapshot.Soc))
+	if !stopped {
+		service.sendStatus(point)
+		if snapshot := point.Snapshot(); snapshot.Status == entities.StatusCharging {
+			service.sendMessage(service.meterCall(point, transactionId, snapshot.MeterValue, snapshot.Soc, factories.ContextPeriodic))
+		}
 	}
 
 	service.everyMeterInterval(point, service.done, func() bool {
@@ -396,18 +413,22 @@ func (service *ChargerStationService) runCharge(point *entities.ChargerPoint, tr
 		snapshot := point.Snapshot()
 		switch {
 		case snapshot.Status == entities.StatusCharging:
-			service.sendMessage(factories.CreateMeterValuesCall(point.ID, transactionId, snapshot.MeterValue, snapshot.Soc))
+			if chance := service.simulationService.GetChargingBehavior().EVDisconnectProbability; chance > 0 && rand.Float64() < chance {
+				point.DisconnectEV()
+				return true
+			}
+			service.sendMessage(service.meterCall(point, transactionId, snapshot.MeterValue, snapshot.Soc, factories.ContextPeriodic))
 			return true
 		case snapshot.Status == entities.StatusSuspendedEV || snapshot.Status == entities.StatusSuspendedEVSE:
 			// Keep loop alive but skip sending MeterValues while suspended
 			return true
 		case snapshot.Status == entities.StatusFinishing && snapshot.CurrentTransaction == transactionId:
-			service.sendMessage(factories.CreateMeterValuesCall(point.ID, transactionId, snapshot.MeterValue, snapshot.Soc))
+			service.sendMessage(service.meterCall(point, transactionId, snapshot.MeterValue, snapshot.Soc, factories.ContextPeriodic))
 			service.sendStatus(point)
 			if !service.sleep(3 * time.Second) {
 				return false
 			}
-			service.sendStop(point.ID, transactionId, snapshot.MeterValue)
+			service.sendStop(point.ID, transactionId, snapshot.MeterValue, point.StopReason())
 			if !service.sleep(5*time.Second) || point.Session() != session {
 				return false
 			}
@@ -420,6 +441,14 @@ func (service *ChargerStationService) runCharge(point *entities.ChargerPoint, tr
 			return false
 		}
 	})
+}
+
+func (service *ChargerStationService) meterCall(point *entities.ChargerPoint, transactionId int, energyWh float64, soc int16, context string) entities.Message {
+	reading := factories.MeterReading{EnergyWh: energyWh, Soc: soc, Context: context}
+	if power, known := point.PowerW(); known {
+		reading.PowerW = &power
+	}
+	return factories.CreateMeterValuesCall(point.ID, transactionId, reading)
 }
 
 // meterInterval is the connector's own sample interval or the OCPP setting.
@@ -459,11 +488,36 @@ func (service *ChargerStationService) everyMeterInterval(point *entities.Charger
 	}
 }
 
-func (service *ChargerStationService) sendStop(connectorId, transactionId int, meterWh float64) {
+func (service *ChargerStationService) sendStop(connectorId, transactionId int, meterWh float64, reason string) {
+	service.sendMessage(stopCall(connectorId, transactionId, meterWh, reason))
+}
+
+func stopCall(connectorId, transactionId int, meterWh float64, reason string) entities.Message {
 	// meterStop is an integer number of Wh in OCPP 1.6.
 	message := factories.CreateStopTransactionCall(connectorId, transactionId, math.Round(meterWh))
 	message.Payload["timestamp"] = time.Now().UTC().Format(time.RFC3339)
-	service.sendMessage(message)
+	if reason != "" {
+		message.Payload["reason"] = reason
+	}
+	return message
+}
+
+// PowerLoss ends every transaction on the spot and returns the StopTransaction
+// calls, reason PowerLoss, to be sent once the charger is back.
+func (service *ChargerStationService) PowerLoss() []entities.Message {
+	var stops []entities.Message
+	for _, point := range service.station.ChargerPoints {
+		snapshot := point.Snapshot()
+		point.Shutdown()
+		if snapshot.CurrentTransaction == 0 {
+			continue
+		}
+		point.SetStatus(entities.StatusAvailable)
+		stop := stopCall(point.ID, snapshot.CurrentTransaction, snapshot.MeterValue, "PowerLoss")
+		service.remember(stop)
+		stops = append(stops, stop)
+	}
+	return stops
 }
 
 // statusCall builds the StatusNotification for a connector's current state.
@@ -509,6 +563,11 @@ func (service *ChargerStationService) processStopRemoteTransactionCall(message e
 	rawTransactionId, ok := message.Payload["transactionId"].(float64)
 	if !ok {
 		rejected()
+		return
+	}
+
+	delay := service.simulationService.GetDelays().RemoteStopDelayMs
+	if delay > 0 && !service.sleep(time.Duration(delay)*time.Millisecond) {
 		return
 	}
 
@@ -854,7 +913,7 @@ func (service *ChargerStationService) TriggerMeterValues(connectorId int) {
 		return
 	}
 	if snapshot := point.Snapshot(); snapshot.CurrentTransaction != 0 {
-		service.sendMessage(factories.CreateMeterValuesCall(connectorId, snapshot.CurrentTransaction, snapshot.MeterValue, snapshot.Soc))
+		service.sendMessage(service.meterCall(point, snapshot.CurrentTransaction, snapshot.MeterValue, snapshot.Soc, factories.ContextTrigger))
 	}
 }
 
@@ -957,7 +1016,7 @@ func (service *ChargerStationService) ManualSendNextMeter(connectorId int, overr
 		soc = *overrideSoc
 	}
 
-	service.sendMessage(factories.CreateMeterValuesCall(connectorId, snapshot.CurrentTransaction, meterWh, soc))
+	service.sendMessage(service.meterCall(point, snapshot.CurrentTransaction, meterWh, soc, factories.ContextPeriodic))
 
 	sent := &entities.MeterQueueEntry{MeterValue: meterWh, Soc: soc, Timestamp: time.Now()}
 	fmt.Printf("[MANUAL] Sent meter value for connector %d: %.2f Wh, %d%% SoC\n", connectorId, meterWh, soc)
@@ -975,7 +1034,7 @@ func (service *ChargerStationService) ManualSendStopTransaction(connectorId int)
 		return fmt.Errorf("no active transaction on connector %d", connectorId)
 	}
 
-	service.sendStop(connectorId, snapshot.CurrentTransaction, snapshot.MeterValue)
+	service.sendStop(connectorId, snapshot.CurrentTransaction, snapshot.MeterValue, point.StopReason())
 	fmt.Printf("[MANUAL] Sent StopTransaction for connector %d, transaction %d\n", connectorId, snapshot.CurrentTransaction)
 	return nil
 }
@@ -1009,6 +1068,7 @@ func (service *ChargerStationService) SendStartTransaction(connectorId int, idTa
 	service.sendMessage(factories.CreateCallMessage("StartTransaction", map[string]interface{}{
 		"idTag":       idTag,
 		"connectorId": connectorId,
-		"meterStart":  meterStart,
+		"meterStart":  math.Round(meterStart),
+		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 	}, connectorId))
 }
