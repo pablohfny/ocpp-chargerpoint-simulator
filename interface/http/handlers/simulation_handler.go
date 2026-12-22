@@ -43,6 +43,10 @@ func (h *SimulationHandler) SetSimulationSettings(w http.ResponseWriter, r *http
 		return
 	}
 
+	if !withinLimit(w, "finalSOCBehavior", req.Transaction.FinalSOCBehavior, entities.MaxIdTagLength) {
+		return
+	}
+
 	h.simulationService.SetManualMode(req.ManualMode)
 	h.simulationService.SetDelays(req.Delays)
 	h.simulationService.SetFailureRates(req.FailureRates)
@@ -156,6 +160,10 @@ func (h *SimulationHandler) SetTransactionSettings(w http.ResponseWriter, r *htt
 	var req dto.TransactionSettingsRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		return
+	}
+
+	if !withinLimit(w, "finalSOCBehavior", req.FinalSOCBehavior, entities.MaxIdTagLength) {
 		return
 	}
 

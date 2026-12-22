@@ -136,6 +136,9 @@ func (h *ActionHandler) StartCharging(w http.ResponseWriter, r *http.Request) {
 	if req.IdTag == "" {
 		req.IdTag = "LOCAL_START"
 	}
+	if !withinLimit(w, "idTag", req.IdTag, entities.MaxIdTagLength) {
+		return
+	}
 
 	station := h.stationService.GetStation()
 	point := station.GetPoint(connectorID)
@@ -212,6 +215,9 @@ func (h *ActionHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 	if req.IdTag == "" {
 		req.IdTag = "RFID_TAG"
 	}
+	if !withinLimit(w, "idTag", req.IdTag, entities.MaxIdTagLength) {
+		return
+	}
 
 	station := h.stationService.GetStation()
 	point := station.GetPoint(connectorID)
@@ -259,6 +265,11 @@ func (h *ActionHandler) SetFault(w http.ResponseWriter, r *http.Request) {
 	}
 	if !errorCode.Valid() {
 		writeError(w, http.StatusBadRequest, "INVALID_ERROR_CODE", "errorCode is not an OCPP 1.6 error code")
+		return
+	}
+
+	if !withinLimit(w, "info", req.Info, entities.MaxInfoLength) ||
+		!withinLimit(w, "vendorErrorCode", req.VendorErrorCode, entities.MaxVendorErrorCodeLength) {
 		return
 	}
 
@@ -393,6 +404,10 @@ func (h *ActionHandler) SetReservation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	previousStatus := point.GetStatusString()
+	if !withinLimit(w, "idTag", req.IdTag, entities.MaxIdTagLength) {
+		return
+	}
+
 	expiry := time.Now().Add(time.Duration(req.ExpiryMinutes) * time.Minute)
 	if err := point.SetReservation(req.ReservationID, req.IdTag, expiry); err != nil {
 		writeError(w, http.StatusBadRequest, "RESERVATION_FAILED", err.Error())

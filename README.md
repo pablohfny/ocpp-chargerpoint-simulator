@@ -70,7 +70,21 @@ be re-owned once: `chown -R 10001:10001` on its contents.
 - There are no CORS headers. State-changing requests whose `Origin` (or
   `Referer`) is another host are refused, except with a valid bearer token. A
   reverse proxy must therefore pass the original `Host` through.
-- Ten failed logins per minute from one address yield `429` for that address.
+- Ten failed logins per minute from one address turn further failures into
+  `429`. A valid credential is never throttled, so this slows nothing but the
+  noise: rely on long random secrets. OCPI receiver routes count separately.
+- Field lengths follow OCPP 1.6 (idTag 20, info and vendorErrorCode 50, key 50,
+  value 500, vendor and model 20), for API requests (`400`) and CSMS calls
+  (CALLERROR `PropertyConstraintViolation`). Frames from the CSMS are limited to
+  64 KiB.
+- Buffers have byte budgets: logged frames are cut at 8 KiB and marked, each
+  charger log holds 1 MiB and the event replay buffer 8 MiB.
+- OCPI pushes are limited to 1 MiB (`413`). The event log rotates at 16 MiB and
+  keeps one older file.
+- In fleet mode `connection.lastError` is only a category: `unreachable`,
+  `refused`, `tls`, `auth-rejected`, `timeout` or `protocol`. The detail is in
+  the process log.
+- Deleting a charger ends its event streams and drops its buffered events.
 - `GET /health` is open and returns only `{"status":"ok"}`.
 - TLS is not terminated here. Put a reverse proxy in front for anything that is
   not on the same machine.
@@ -271,6 +285,7 @@ Private hosts are allowed because the operator configures them.
   backoff. BootNotification and StatusNotification are resent on each
   connection. StartTransaction, StopTransaction and MeterValues produced while
   offline are queued.
+- One Reset waits at a time; another one meanwhile is `Rejected`.
 - A `Pending` or `Rejected` BootNotification is reported but does not hold back
   other messages.
 - MeterValues carry an ISO 8601 timestamp and string values with `measurand`,

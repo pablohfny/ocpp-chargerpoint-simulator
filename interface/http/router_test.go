@@ -61,7 +61,6 @@ func newFullRouter(t *testing.T, simUser, simPass string) *chi.Mux {
 		Commands:  commandService,
 		Settings:  settingsService,
 		BasicAuth: auth.Require,
-		Limiter:   auth.Limiter,
 	})
 
 	if _, err := partnerService.Create(entities.OCPIPartner{

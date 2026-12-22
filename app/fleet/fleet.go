@@ -53,6 +53,9 @@ type Options struct {
 	WatchInterval   time.Duration
 	BatteryCapacity func() float64
 	Hub             *Hub
+	// GenericErrors reports connection failures by category only, so callers
+	// learn nothing about the network the simulator runs in.
+	GenericErrors bool
 }
 
 // Fleet owns the charger runtimes.
@@ -191,7 +194,7 @@ func (f *Fleet) Create(definition entities.ChargerDefinition) (*Charger, error) 
 		definition.Model = defaultModel
 	}
 	// OCPP 1.6 limits both to 20 characters.
-	if len(definition.Vendor) > 20 || len(definition.Model) > 20 {
+	if entities.TooLong(definition.Vendor, entities.MaxVendorLength) || entities.TooLong(definition.Model, entities.MaxModelLength) {
 		return nil, fmt.Errorf("%w: vendor and model are limited to 20 characters", ErrInvalid)
 	}
 	if err := f.checkPassword(definition.ID, definition.OCPPPassword); err != nil {
@@ -267,6 +270,7 @@ func (f *Fleet) Delete(id string) error {
 	}
 	charger.Close()
 	f.options.Hub.Publish(EventChargerDeleted, id, map[string]string{"id": id})
+	f.options.Hub.Purge(id)
 	return nil
 }
 

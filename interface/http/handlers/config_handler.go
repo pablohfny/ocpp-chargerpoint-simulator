@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 
+	"EV-Client-Simulator/app/domain/entities"
 	"EV-Client-Simulator/app/services"
 	"EV-Client-Simulator/interface/http/dto"
 
@@ -58,6 +59,11 @@ func (h *ConfigHandler) SetConfig(w http.ResponseWriter, r *http.Request) {
 	var req dto.ChangeConfigRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		return
+	}
+
+	if !withinLimit(w, "key", keyName, entities.MaxConfigKeyLength) ||
+		!withinLimit(w, "value", req.Value, entities.MaxConfigValueLength) {
 		return
 	}
 

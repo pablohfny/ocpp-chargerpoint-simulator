@@ -68,6 +68,7 @@ func run() error {
 		DefaultID:       cfg.DefaultChargerID(),
 		Store:           persistence.NewFleetStore(filepath.Join(cfg.DataDir, "fleet.json")),
 		BatteryCapacity: settingsService.BatteryCapacityKWh,
+		GenericErrors:   fleetMode,
 	})
 	if err := chargers.Start(); err != nil {
 		return err
@@ -170,7 +171,9 @@ func setupOCPI(
 		Handshake: services.NewOCPIHandshakeService(partnerService, eventService, client),
 		Settings:  settings,
 		BasicAuth: auth.Require,
-		Limiter:   auth.Limiter,
+		// Its own count: a platform with a wrong token must not use up the
+		// operator's attempts.
+		TrustProxy: cfg.TrustProxy,
 	})
 
 	return ocpiServices{partners: partnerService, events: eventService, commands: commandService}
