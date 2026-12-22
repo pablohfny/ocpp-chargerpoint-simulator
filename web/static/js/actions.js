@@ -5,8 +5,6 @@ import { h, button, block, field, feedback, setText, recall, remember } from './
 import { upsert } from './store.js';
 import { ERROR_CODES, statusLabel } from './status.js';
 
-const RUNNING = ['Preparing', 'Charging', 'SuspendedEV', 'SuspendedEVSE'];
-
 export function createConnectorActions(chargerId) {
     const report = feedback();
     const title = h('h3');
@@ -61,7 +59,7 @@ export function createConnectorActions(chargerId) {
         await post(chargerURL(chargerId, '/ocpp/trigger/authorize'), { connectorId: connector.id, idTag: value });
     }, { class: 'solid' });
 
-    const stop = act('Parar recarga', () => (connector.currentTransaction || is(...RUNNING) ? (is('Finishing') ? 'Já está finalizando' : '') : 'Não há recarga em andamento'),
+    const stop = act('Parar recarga', () => (connector.currentTransaction ? '' : 'Não há transação aberta') || (is('Finishing') ? 'Já está finalizando' : ''),
         () => post(url('stop')), { class: 'solid' });
 
     const authorizeLocal = act('Marcar idTag', () => (is('Available', 'Preparing', 'Reserved') ? '' : `Só antes da recarga (agora: ${current()})`),
@@ -78,10 +76,10 @@ export function createConnectorActions(chargerId) {
     }), { class: 'danger' });
     const clearFault = act('Limpar falha', () => (is('Faulted') ? '' : 'Não há falha para limpar'), () => post(url('clear-fault')));
 
-    const unavailable = act('Indisponibilizar', () => (is('Unavailable') ? 'Já está indisponível' : '') ||
-        (connector.currentTransaction || is('Charging') ? 'Encerre a recarga antes' : ''), () => post(url('unavailable')));
-    const available = act('Disponibilizar', () => (is('Available') ? 'Já está disponível' : '') ||
-        (is('Charging', 'Preparing', 'SuspendedEV', 'SuspendedEVSE') ? 'Encerre a sessão antes' : ''), () => post(url('available')));
+    // While finishing, only the backend knows whether StopTransaction already left.
+    const busy = () => (is('Charging') || (connector.currentTransaction && !is('Finishing')) ? 'Encerre a recarga antes' : '');
+    const unavailable = act('Indisponibilizar', () => (is('Unavailable') ? 'Já está indisponível' : '') || busy(), () => post(url('unavailable')));
+    const available = act('Disponibilizar', () => (is('Available') ? 'Já está disponível' : '') || busy(), () => post(url('available')));
 
     const reserve = act('Reservar', () => (is('Available') ? '' : `Só um conector disponível aceita reserva (agora: ${current()})`), () => post(url('reserve'), {
         reservationId: Number(reservationId.value) || 1,
