@@ -98,7 +98,6 @@ be re-owned once: `chown -R 10001:10001` on its contents.
 - In full mode the partner API returns partner tokens to authenticated users and
   the simulator makes HTTP calls to the URLs configured there. Do not give
   access to people who should not have either.
-- `/legacy` still needs inline scripts and has a looser CSP.
 
 ## Persistence
 

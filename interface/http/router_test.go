@@ -129,7 +129,7 @@ func TestFullRouterAuthBoundaries(t *testing.T) {
 }
 
 // TestCockpitPageRouting locks in where the browser lands: the cockpit at /,
-// the old pages redirected onto their tab and the legacy panel still served.
+// and the old pages redirected onto their view.
 func TestCockpitPageRouting(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -139,19 +139,19 @@ func TestCockpitPageRouting(t *testing.T) {
 	}{
 		{name: "cockpit at the root", inputPath: "/", expectedStatus: http.StatusOK},
 		{name: "shared stylesheet", inputPath: "/app.css", expectedStatus: http.StatusOK},
-		{name: "pipeline script", inputPath: "/pipeline.js", expectedStatus: http.StatusOK},
-		{name: "legacy panel", inputPath: "/legacy", expectedStatus: http.StatusOK},
+		{name: "entry module", inputPath: "/js/main.js", expectedStatus: http.StatusOK},
+		{name: "legacy panel is gone", inputPath: "/legacy", expectedStatus: http.StatusNotFound},
 		{
-			name:             "simple redirects to the charger tab",
+			name:             "simple redirects to the bench",
 			inputPath:        "/simple",
 			expectedStatus:   http.StatusFound,
-			expectedLocation: "/#carregador",
+			expectedLocation: "/#/bancada",
 		},
 		{
-			name:             "ocpi redirects to the partners tab",
+			name:             "ocpi redirects to the partner view",
 			inputPath:        "/ocpi",
 			expectedStatus:   http.StatusFound,
-			expectedLocation: "/#parceiros",
+			expectedLocation: "/#/ocpi",
 		},
 	}
 
@@ -176,7 +176,7 @@ func TestCockpitPageRouting(t *testing.T) {
 // TestCockpitAssetsMustBeRevalidated guards the trap that made a deploy look
 // like a no-op: a browser holding yesterday's app.js next to today's HTML.
 func TestCockpitAssetsMustBeRevalidated(t *testing.T) {
-	paths := []string{"/", "/app.js", "/app.css", "/legacy"}
+	paths := []string{"/", "/js/main.js", "/app.css"}
 
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
