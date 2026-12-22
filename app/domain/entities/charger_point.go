@@ -49,6 +49,9 @@ type ChargerPoint struct {
 	profile        ChargingProfile
 	capacityKWh    func() float64
 	onAutoPause    func()
+	behavior       func() ChargingBehaviorSettings
+	stalledUntil   time.Time
+	stopReason     string
 	profileChanged chan struct{}
 	session        uint64
 	stop           chan struct{}
@@ -84,6 +87,7 @@ func (point *ChargerPoint) Snapshot() ChargerPoint {
 	copied.meterQueueStop = nil
 	copied.profileChanged = nil
 	copied.onAutoPause = nil
+	copied.behavior = nil
 	return copied
 }
 
@@ -111,6 +115,44 @@ func (point *ChargerPoint) SetCapacityProvider(provider func() float64) {
 func (point *ChargerPoint) OnAutoPause(callback func()) {
 	defer point.lock()()
 	point.onAutoPause = callback
+}
+
+// SetBehaviorProvider sets where the charging behaviour settings come from.
+func (point *ChargerPoint) SetBehaviorProvider(provider func() ChargingBehaviorSettings) {
+	defer point.lock()()
+	point.behavior = provider
+}
+
+// StallMeter freezes the meter register until the given time.
+func (point *ChargerPoint) StallMeter(until time.Time) {
+	defer point.lock()()
+	point.stalledUntil = until
+}
+
+// StopReason is why the current run ended, when the charger has a reason to give.
+func (point *ChargerPoint) StopReason() string {
+	defer point.lock()()
+	return point.stopReason
+}
+
+// DisconnectEV ends the running charge because the car went away.
+func (point *ChargerPoint) DisconnectEV() {
+	defer point.lock()()
+	point.CablePlugged = false
+	point.stopReason = "EVDisconnected"
+	point.finishLocked()
+}
+
+// PowerW is the power being delivered, known only when a power is configured.
+func (point *ChargerPoint) PowerW() (float64, bool) {
+	defer point.lock()()
+	if point.profile.PowerKW == nil {
+		return 0, false
+	}
+	if point.Status != StatusCharging || time.Now().Before(point.stalledUntil) {
+		return 0, true
+	}
+	return *point.profile.PowerKW * 1000, true
 }
 
 // Profile returns the charging profile.
@@ -313,6 +355,7 @@ func (point *ChargerPoint) startChargingLocked(tx TransactionSettings) {
 	point.ReservationExpiry = time.Time{}
 
 	point.setStatusLocked(StatusCharging)
+	point.stopReason = ""
 	point.stopEngineLocked()
 	point.session++
 	point.stop = make(chan struct{})
@@ -380,6 +423,9 @@ func (engine *chargeEngine) advance(elapsed time.Duration) (func(), bool) {
 	if point.Status == StatusSuspendedEV || point.Status == StatusSuspendedEVSE || point.Status == StatusFaulted {
 		return nil, false
 	}
+	if time.Now().Before(point.stalledUntil) {
+		return nil, false
+	}
 
 	profile := point.profile
 	if profile.PowerKW != nil && *profile.PowerKW > 0 {
@@ -387,7 +433,13 @@ func (engine *chargeEngine) advance(elapsed time.Duration) (func(), bool) {
 		point.MeterValue = utils.RoundFloat(point.MeterValue+added, 3)
 	} else {
 		engine.accumulated += elapsed
-		if engine.accumulated < LegacyMeterPeriod {
+		period := LegacyMeterPeriod
+		if point.behavior != nil {
+			if seconds := point.behavior().MeterIncrementIntervalSec; seconds > 0 && seconds != 10 {
+				period = time.Duration(seconds) * time.Second
+			}
+		}
+		if engine.accumulated < period {
 			return nil, false
 		}
 		engine.accumulated = 0
@@ -579,6 +631,9 @@ func (point *ChargerPoint) UnplugCable() error {
 	}
 
 	point.CablePlugged = false
+	if point.CurrentTransaction != 0 {
+		return nil
+	}
 	// The battery belongs to the EV: once the car leaves, its state of charge
 	// leaves with it. Without this reset the last session's SoC (often 100%)
 	// lingers on the UI with no vehicle present.

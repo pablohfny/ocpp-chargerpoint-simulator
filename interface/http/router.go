@@ -2,6 +2,7 @@ package http
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -110,6 +111,8 @@ func writeFleetError(w http.ResponseWriter, err error) {
 	status, code := http.StatusInternalServerError, "INTERNAL_ERROR"
 	message := "internal error"
 	switch {
+	case errors.Is(err, fleet.ErrUnknownScenario):
+		status, code, message = http.StatusNotFound, "SCENARIO_NOT_FOUND", err.Error()
 	case errors.Is(err, fleet.ErrNotFound):
 		status, code, message = http.StatusNotFound, "CHARGER_NOT_FOUND", err.Error()
 	case errors.Is(err, fleet.ErrExists):
@@ -194,7 +197,16 @@ func registerV1(r chi.Router, deps RouteDependencies) {
 	}
 	simulation := func(method func(*handlers.SimulationHandler) http.HandlerFunc) http.HandlerFunc {
 		return with(func(c *fleet.Charger) http.HandlerFunc {
-			return method(handlers.NewSimulationHandler(c.Service().GetSimulationService()))
+			handle := method(handlers.NewSimulationHandler(c.Service().GetSimulationService()))
+			return func(w http.ResponseWriter, req *http.Request) {
+				wrapped := chimiddleware.NewWrapResponseWriter(w, req.ProtoMajor)
+				handle(wrapped, req)
+				if req.Method != http.MethodGet && wrapped.Status() < http.StatusMultipleChoices {
+					if err := deps.Fleet.PersistSimulation(c.ID()); err != nil {
+						fmt.Printf("Charger %s: could not persist the simulation settings: %v\n", c.ID(), err)
+					}
+				}
+			}
 		})
 	}
 	logs := func(method func(*handlers.LogsHandler) http.HandlerFunc) http.HandlerFunc {

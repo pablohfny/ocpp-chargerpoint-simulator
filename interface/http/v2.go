@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode"
 
 	"EV-Client-Simulator/app/domain/entities"
 	"EV-Client-Simulator/app/fleet"
@@ -120,6 +122,10 @@ func registerV2(r chi.Router, deps RouteDependencies) {
 				chargers = append(chargers, chargerHealth{ID: c.ID(), Connection: c.View().Connection})
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "chargers": chargers})
+		})
+
+		r.Get("/scenarios", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"scenarios": fleet.Scenarios()})
 		})
 
 		r.Get("/chargers", func(w http.ResponseWriter, _ *http.Request) {
@@ -281,6 +287,44 @@ func registerCharger(r chi.Router, deps RouteDependencies, with chargerRoute) {
 		}
 	}))
 
+	r.Post("/scenarios/{name}", with(func(c *fleet.Charger) http.HandlerFunc {
+		return func(w http.ResponseWriter, req *http.Request) {
+			// The body is optional; every parameter has a default.
+			params := map[string]json.RawMessage{}
+			decoder := json.NewDecoder(req.Body)
+			if err := decoder.Decode(&params); err != nil && !errors.Is(err, io.EOF) {
+				middleware.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid request body")
+				return
+			}
+			name := chi.URLParam(req, "name")
+			status, err := c.RunScenario(name, params)
+			if err != nil {
+				writeFleetError(w, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"scenario": name, "status": status})
+		}
+	}))
+
+	r.Get("/logs/export", with(func(c *fleet.Charger) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			name := strings.Map(func(r rune) rune {
+				if r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+					return r
+				}
+				return '_'
+			}, c.ID())
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.Header().Set("Content-Disposition", `attachment; filename="`+name+`-logs.jsonl"`)
+			encoder := json.NewEncoder(w)
+			for _, entry := range c.MessageLog(0, 0) {
+				if encoder.Encode(entry) != nil {
+					return
+				}
+			}
+		}
+	}))
+
 	r.Get("/logs", with(func(c *fleet.Charger) http.HandlerFunc {
 		return func(w http.ResponseWriter, req *http.Request) {
 			after, afterOK := parseIntQuery(req, "afterSeq", 0)
@@ -319,6 +363,10 @@ func validateSimulation(s entities.SimulationSnapshot) error {
 		if rate < 0 || rate > 1 {
 			return errors.New("rates must be between 0 and 1")
 		}
+	}
+	if b := s.ChargingBehavior; b.MeterIncrementIntervalSec < 0 || b.MeterIncrementIntervalSec > 3600 ||
+		b.EVDisconnectProbability < 0 || b.EVDisconnectProbability > 1 {
+		return errors.New("meterIncrementIntervalSec must be 0 to 3600 and evDisconnectProbability 0 to 1")
 	}
 	d := s.Delays
 	for _, delay := range []int{

@@ -41,6 +41,7 @@ type Charger struct {
 	lastActivity time.Time
 	// actions maps the unique ids of open calls to their action.
 	actions map[string]string
+	faults  faults
 }
 
 // ConnectorView is one connector as the fleet API shows it.
@@ -137,6 +138,7 @@ func newCharger(definition entities.ChargerDefinition, options Options) *Charger
 			Sent:       charger.sent,
 			OnConnect:  charger.service.ConnectionMessages,
 			CallFailed: func(call entities.Message, _ error) { charger.service.CallFailed(call) },
+			Outgoing:   charger.shape,
 		},
 	})
 
@@ -388,7 +390,9 @@ func (c *Charger) process(message entities.Message) {
 
 	switch message.Type {
 	case entities.MessageTypeCall:
-		c.service.ProcessCall(message)
+		if !c.misbehave(message) {
+			c.service.ProcessCall(message)
+		}
 	case entities.MessageTypeCallResult:
 		c.service.ProcessResult(message)
 	case entities.MessageTypeCallError:
@@ -409,6 +413,7 @@ func (c *Charger) watch() {
 		case <-c.done:
 			return
 		case <-ticker.C:
+			c.fireDrop()
 			current, err := json.Marshal(c.View())
 			if err != nil || bytes.Equal(current, last) {
 				continue

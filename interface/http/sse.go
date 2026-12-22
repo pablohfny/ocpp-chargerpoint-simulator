@@ -31,7 +31,12 @@ func streamEvents(w http.ResponseWriter, r *http.Request, hub *fleet.Hub, charge
 			lastEventID, resume = parsed, true
 		}
 	}
-	replay, events, cancel := hub.Subscribe(chargerID, lastEventID, resume)
+	replay, events, cancel, err := hub.Subscribe(chargerID, lastEventID, resume)
+	if err != nil {
+		w.Header().Set("Retry-After", "5")
+		middleware.WriteError(w, http.StatusTooManyRequests, "TOO_MANY_SUBSCRIBERS", err.Error())
+		return
+	}
 	defer cancel()
 
 	w.Header().Set("Content-Type", "text/event-stream")

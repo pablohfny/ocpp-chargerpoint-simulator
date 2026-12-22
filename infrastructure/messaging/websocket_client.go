@@ -67,6 +67,9 @@ type Hooks struct {
 	OnConnect func() []entities.Message
 	// CallFailed is told about calls that will never be answered.
 	CallFailed func(call entities.Message, err error)
+	// Outgoing shapes our calls before they are written: hold one back, or
+	// lose it altogether.
+	Outgoing func(call entities.Message) (delay time.Duration, drop bool)
 }
 
 // Options configure a Client.
@@ -101,6 +104,8 @@ type Client struct {
 	queueWake chan struct{}
 	pending   *pendingCall
 	closed    bool
+	// wake ends a Suspend early.
+	wake chan struct{}
 
 	// writeMu serializes data frames on the socket.
 	writeMu sync.Mutex
@@ -163,6 +168,10 @@ func (client *Client) Connect() <-chan error {
 		return first
 	}
 	if client.cancel != nil {
+		select {
+		case client.wake <- struct{}{}:
+		default:
+		}
 		if client.state.Status == StatusConnected {
 			first <- nil
 		} else {
@@ -171,12 +180,51 @@ func (client *Client) Connect() <-chan error {
 		return first
 	}
 
+	client.startLocked(first, 0)
+	return first
+}
+
+func (client *Client) startLocked(first chan<- error, hold time.Duration) {
 	ctx, cancel := context.WithCancel(context.Background())
 	client.cancel = cancel
 	client.stopped = make(chan struct{})
+	client.wake = make(chan struct{}, 1)
 	client.state = State{Status: StatusConnecting}
-	go client.run(ctx, client.stopped, first)
-	return first
+	if hold > 0 {
+		client.state = State{Status: StatusDisconnected, LastError: "offline by scenario"}
+	}
+	go client.run(ctx, client.stopped, client.wake, first, hold)
+}
+
+// Suspend drops the link without a close handshake, stays offline for the
+// given time and then reconnects. Connect ends the wait early.
+func (client *Client) Suspend(offline time.Duration) {
+	client.lifecycle.Lock()
+	defer client.lifecycle.Unlock()
+
+	client.stop(false)
+
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if !client.closed {
+		client.startLocked(make(chan error, 1), offline)
+	}
+}
+
+// WriteRaw puts a frame on the wire as is, to simulate a broken charger.
+func (client *Client) WriteRaw(frame []byte) error {
+	client.mu.Lock()
+	conn := client.conn
+	client.mu.Unlock()
+	if conn == nil {
+		return ErrNotConnected
+	}
+	client.writeMu.Lock()
+	defer client.writeMu.Unlock()
+	if err := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+		return err
+	}
+	return conn.WriteMessage(websocket.TextMessage, frame)
 }
 
 // Disconnect closes the socket and stops reconnecting. Queued transaction
@@ -184,7 +232,11 @@ func (client *Client) Connect() <-chan error {
 func (client *Client) Disconnect() {
 	client.lifecycle.Lock()
 	defer client.lifecycle.Unlock()
+	client.stop(true)
+}
 
+// stop ends the connection loop. The caller holds lifecycle.
+func (client *Client) stop(polite bool) {
 	client.mu.Lock()
 	cancel, stopped, conn := client.cancel, client.stopped, client.conn
 	client.cancel = nil
@@ -193,10 +245,12 @@ func (client *Client) Disconnect() {
 	if cancel == nil {
 		return
 	}
-	cancel()
-	if conn != nil {
+	if conn != nil && polite {
 		_ = conn.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+	}
+	cancel()
+	if conn != nil {
 		_ = conn.Close()
 	}
 	<-stopped
@@ -309,7 +363,7 @@ func describe(message entities.Message) string {
 	}
 }
 
-func (client *Client) run(ctx context.Context, stopped chan struct{}, first chan<- error) {
+func (client *Client) run(ctx context.Context, stopped, wake chan struct{}, first chan<- error, hold time.Duration) {
 	defer close(stopped)
 
 	backoff := client.options.InitialBackoff
@@ -321,6 +375,15 @@ func (client *Client) run(ctx context.Context, stopped chan struct{}, first chan
 		}
 	}
 	defer report(ErrNotConnected)
+
+	if hold > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-time.After(hold):
+		}
+	}
 
 	for attempt := 1; ctx.Err() == nil; attempt++ {
 		client.setState(ctx, State{Status: StatusConnecting, Attempts: attempt, LastError: client.State().LastError})
@@ -507,7 +570,29 @@ func (client *Client) dispatchCalls(ctx context.Context) {
 		client.pending = waiting
 		client.mu.Unlock()
 
-		err := client.write(call)
+		var delay time.Duration
+		drop := false
+		if client.options.Hooks.Outgoing != nil {
+			delay, drop = client.options.Hooks.Outgoing(call)
+		}
+		var err error
+		switch {
+		case drop:
+			client.mu.Lock()
+			client.pending = nil
+			client.mu.Unlock()
+			client.fail(call, errors.New("lost on purpose"))
+			continue
+		case delay > 0:
+			select {
+			case <-time.After(delay):
+				err = client.write(call)
+			case <-ctx.Done():
+				err = ErrNotConnected
+			}
+		default:
+			err = client.write(call)
+		}
 		if err == nil {
 			timer := time.NewTimer(client.options.CallTimeout)
 			select {

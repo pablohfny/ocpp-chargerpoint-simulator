@@ -51,12 +51,12 @@ type ErrorInjectionSettings struct {
 
 // ChargingBehaviorSettings configures charging simulation parameters
 type ChargingBehaviorSettings struct {
-	MinChargingPowerKW        float64 `json:"minChargingPowerKW"`
-	MaxChargingPowerKW        float64 `json:"maxChargingPowerKW"`
-	MeterValueIntervalSec     int     `json:"meterValueIntervalSec"`
-	MeterIncrementIntervalSec int     `json:"meterIncrementIntervalSec"`
-	AutoStopAtSOC             int     `json:"autoStopAtSOC"`
-	EVDisconnectProbability   float64 `json:"evDisconnectProbability"`
+	// MeterIncrementIntervalSec is how often meterStepWh is added when the
+	// connector has no configured power. Zero means 10.
+	MeterIncrementIntervalSec int `json:"meterIncrementIntervalSec"`
+	// EVDisconnectProbability is the chance, at each meter sample, that the
+	// car disconnects and ends the transaction.
+	EVDisconnectProbability float64 `json:"evDisconnectProbability"`
 }
 
 // TransactionSettings configures per-transaction simulation parameters
@@ -98,14 +98,7 @@ func NewSimulationSettings() *SimulationSettings {
 			MessageTimeoutRate:   0.0,
 			MalformedMessageRate: 0.0,
 		},
-		ChargingBehavior: ChargingBehaviorSettings{
-			MinChargingPowerKW:        7.0,
-			MaxChargingPowerKW:        22.0,
-			MeterValueIntervalSec:     5,
-			MeterIncrementIntervalSec: 10,
-			AutoStopAtSOC:             100,
-			EVDisconnectProbability:   0.0,
-		},
+		ChargingBehavior: ChargingBehaviorSettings{MeterIncrementIntervalSec: 10},
 		Transaction: TransactionSettings{
 			MeterStepWh:          1000,
 			StartSOC:             0,
