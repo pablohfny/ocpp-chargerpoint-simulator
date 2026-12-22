@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -185,7 +186,7 @@ func (h *ActionHandler) StopCharging(w http.ResponseWriter, r *http.Request) {
 	previousStatus := point.GetStatusString()
 
 	if err := point.StopTransaction(); err != nil {
-		writeError(w, http.StatusBadRequest, "STOP_FAILED", err.Error())
+		writeStateError(w, "STOP_FAILED", err)
 		return
 	}
 
@@ -335,7 +336,7 @@ func (h *ActionHandler) SetUnavailable(w http.ResponseWriter, r *http.Request) {
 
 	previousStatus := point.GetStatusString()
 	if err := point.SetUnavailable(); err != nil {
-		writeError(w, http.StatusBadRequest, "SET_UNAVAILABLE_FAILED", err.Error())
+		writeStateError(w, "SET_UNAVAILABLE_FAILED", err)
 		return
 	}
 
@@ -367,7 +368,7 @@ func (h *ActionHandler) SetAvailable(w http.ResponseWriter, r *http.Request) {
 
 	previousStatus := point.GetStatusString()
 	if err := point.SetAvailable(); err != nil {
-		writeError(w, http.StatusBadRequest, "SET_AVAILABLE_FAILED", err.Error())
+		writeStateError(w, "SET_AVAILABLE_FAILED", err)
 		return
 	}
 
@@ -633,7 +634,7 @@ func (h *ActionHandler) ManualSetStatus(w http.ResponseWriter, r *http.Request) 
 
 	previousStatus := point.GetStatusString()
 	if err := h.stationService.ManualSetStatus(connectorID, req.Status); err != nil {
-		writeError(w, http.StatusBadRequest, "SET_STATUS_FAILED", err.Error())
+		writeStateError(w, "SET_STATUS_FAILED", err)
 		return
 	}
 
@@ -741,4 +742,17 @@ func (h *ActionHandler) ManualSendStopTransaction(w http.ResponseWriter, r *http
 		Message:     "StopTransaction sent",
 		ConnectorID: connectorID,
 	})
+}
+
+// writeStateError answers a refused state change: 409 when a transaction is in
+// the way or missing, 400 with the action's own code otherwise.
+func writeStateError(w http.ResponseWriter, code string, err error) {
+	switch {
+	case errors.Is(err, entities.ErrNoTransaction):
+		writeError(w, http.StatusConflict, "NO_ACTIVE_TRANSACTION", err.Error())
+	case errors.Is(err, entities.ErrTransactionActive):
+		writeError(w, http.StatusConflict, "TRANSACTION_ACTIVE", err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, code, err.Error())
+	}
 }
