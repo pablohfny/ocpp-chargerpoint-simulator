@@ -218,7 +218,7 @@ func (s *PipelineService) startLocal() error {
 	}
 	s.station.TriggerStatusNotification(s.context.OCPPConnectorID)
 	s.station.SendAuthorize(s.context.OCPPConnectorID, pipelineLocalIdTag)
-	s.station.SendStartTransaction(s.context.OCPPConnectorID, pipelineLocalIdTag, point.MeterValue)
+	s.station.SendStartTransaction(s.context.OCPPConnectorID, pipelineLocalIdTag, point.Snapshot().MeterValue)
 
 	s.run.Variant = entities.ActionStartLocal
 	s.run.StartDispatched = true
@@ -256,7 +256,7 @@ func (s *PipelineService) startOnOccupiedEVSE() error {
 		return fmt.Errorf("connector %d not found", s.context.OCPPConnectorID)
 	}
 
-	if point.Status == entities.StatusAvailable || point.Status == entities.StatusPreparing {
+	if status := point.GetStatus(); status == entities.StatusAvailable || status == entities.StatusPreparing {
 		if err := s.startLocal(); err != nil {
 			return err
 		}
@@ -334,26 +334,28 @@ func (s *PipelineService) point() *entities.ChargerPoint {
 
 // snapshot reads the connector state the derivation reasons about.
 func (s *PipelineService) snapshot() chargerSnapshot {
-	point := s.point()
-	if point == nil {
+	live := s.point()
+	if live == nil {
 		return chargerSnapshot{}
 	}
+	point := live.Snapshot()
 
 	return chargerSnapshot{
 		Found:         true,
 		Status:        point.Status,
 		CablePlugged:  point.CablePlugged,
 		TransactionID: point.CurrentTransaction,
-		ErrorDetail:   chargerErrorDetail(point),
+		ErrorDetail:   chargerErrorDetail(&point),
 	}
 }
 
 // chargerView builds the connector summary shown beside the pipeline.
 func (s *PipelineService) chargerView(charger chargerSnapshot) *PipelineCharger {
-	point := s.point()
-	if point == nil || !charger.Found {
+	live := s.point()
+	if live == nil || !charger.Found {
 		return nil
 	}
+	point := live.Snapshot()
 
 	return &PipelineCharger{
 		ConnectorID:    point.ID,

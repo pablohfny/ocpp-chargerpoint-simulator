@@ -1,12 +1,14 @@
 package entities
 
 import (
-	"EV-Client-Simulator/utils"
+	"encoding/json"
 	"errors"
 	"math"
 	"math/rand/v2"
 	"sync"
 	"time"
+
+	"EV-Client-Simulator/utils"
 )
 
 // MeterQueueEntry represents a queued meter value snapshot
@@ -16,7 +18,18 @@ type MeterQueueEntry struct {
 	Timestamp  time.Time `json:"timestamp"`
 }
 
-// ChargerPoint represents an OCPP 1.6 connector with full state support
+// Charge engine timing. Variables so tests can shrink them.
+var (
+	// MeterResolution is how often the engine looks at a running charge.
+	MeterResolution = time.Second
+	// LegacyMeterPeriod is how often MeterStepWh is added when no power is set.
+	LegacyMeterPeriod = 10 * time.Second
+)
+
+// ChargerPoint represents an OCPP 1.6 connector with full state support.
+//
+// Every method is safe for concurrent use. Code running next to a charge must
+// read the fields through Snapshot; the exported fields exist for JSON.
 type ChargerPoint struct {
 	ID                 int                  `json:"id"`
 	Status             ConnectorStatus      `json:"status"`
@@ -32,52 +45,144 @@ type ChargerPoint struct {
 	ReservationExpiry  time.Time            `json:"reservationExpiry,omitempty"`
 	CablePlugged       bool                 `json:"cablePlugged"`
 	MeterQueue         []MeterQueueEntry    `json:"meterQueue,omitempty"`
-	stop               chan bool
-	meterQueueStop     chan bool
-	mu                 *sync.Mutex
+
+	profile        ChargingProfile
+	capacityKWh    func() float64
+	onAutoPause    func()
+	profileChanged chan struct{}
+	session        uint64
+	stop           chan struct{}
+	meterQueueStop chan struct{}
+	mu             *sync.Mutex
 }
 
 func NewChargerPoint(id int) *ChargerPoint {
 	return &ChargerPoint{
-		ID:           id,
-		Status:       StatusAvailable,
-		ErrorCode:    ErrorNoError,
-		MeterValue:   0,
-		Soc:          0,
-		CablePlugged: false,
-		mu:           &sync.Mutex{},
+		ID:             id,
+		Status:         StatusAvailable,
+		ErrorCode:      ErrorNoError,
+		profileChanged: make(chan struct{}, 1),
+		mu:             &sync.Mutex{},
 	}
 }
 
-func (point *ChargerPoint) SetStatus(status ConnectorStatus) error {
+func (point *ChargerPoint) lock() func() {
+	if point.mu == nil {
+		return func() {}
+	}
 	point.mu.Lock()
-	defer point.mu.Unlock()
+	return point.mu.Unlock
+}
 
+// Snapshot returns a consistent, detached copy of the connector.
+func (point *ChargerPoint) Snapshot() ChargerPoint {
+	defer point.lock()()
+	copied := *point
+	copied.MeterQueue = append([]MeterQueueEntry(nil), point.MeterQueue...)
+	copied.mu = nil
+	copied.stop = nil
+	copied.meterQueueStop = nil
+	copied.profileChanged = nil
+	copied.onAutoPause = nil
+	return copied
+}
+
+// MarshalJSON encodes a consistent snapshot.
+func (point *ChargerPoint) MarshalJSON() ([]byte, error) {
+	type plain ChargerPoint
+	snapshot := point.Snapshot()
+	return json.Marshal((*plain)(&snapshot))
+}
+
+// Session identifies the current charge run; it changes on every start and stop.
+func (point *ChargerPoint) Session() uint64 {
+	defer point.lock()()
+	return point.session
+}
+
+// SetCapacityProvider sets where the battery size comes from when the charging
+// profile does not override it.
+func (point *ChargerPoint) SetCapacityProvider(provider func() float64) {
+	defer point.lock()()
+	point.capacityKWh = provider
+}
+
+// OnAutoPause registers the callback fired when the pause-at-SoC point is hit.
+func (point *ChargerPoint) OnAutoPause(callback func()) {
+	defer point.lock()()
+	point.onAutoPause = callback
+}
+
+// Profile returns the charging profile.
+func (point *ChargerPoint) Profile() ChargingProfile {
+	defer point.lock()()
+	return point.profile
+}
+
+// SetProfile replaces the charging profile; it applies to a running charge.
+func (point *ChargerPoint) SetProfile(profile ChargingProfile) {
+	unlock := point.lock()
+	point.profile = profile
+	unlock()
+	select {
+	case point.profileChanged <- struct{}{}:
+	default:
+	}
+}
+
+// ProfileChanged signals that the profile was replaced.
+func (point *ChargerPoint) ProfileChanged() <-chan struct{} {
+	return point.profileChanged
+}
+
+func (point *ChargerPoint) SetStatus(status ConnectorStatus) error {
+	defer point.lock()()
+	point.setStatusLocked(status)
+	return nil
+}
+
+func (point *ChargerPoint) setStatusLocked(status ConnectorStatus) {
 	point.Status = status
 
 	if status == StatusAvailable {
-		point.RemoveCurrentTransaction()
+		point.removeTransactionLocked()
 		point.ErrorCode = ErrorNoError
 		point.ErrorInfo = ""
 		point.VendorErrorCode = ""
 	}
-
-	return nil
 }
 
 // SetStatusString sets the status from a string value (for compatibility)
 func (point *ChargerPoint) SetStatusString(status string) error {
+	if !ConnectorStatus(status).Valid() {
+		return errors.New("unknown connector status")
+	}
 	return point.SetStatus(ConnectorStatus(status))
+}
+
+// GetStatus returns the connector status.
+func (point *ChargerPoint) GetStatus() ConnectorStatus {
+	defer point.lock()()
+	return point.Status
 }
 
 // GetStatusString returns the status as a string
 func (point *ChargerPoint) GetStatusString() string {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-	return string(point.Status)
+	return string(point.GetStatus())
+}
+
+// Transaction returns the running transaction id, zero when idle.
+func (point *ChargerPoint) Transaction() int {
+	defer point.lock()()
+	return point.CurrentTransaction
 }
 
 func (point *ChargerPoint) SetCurrentTransaction(transactionId int) error {
+	defer point.lock()()
+	return point.setTransactionLocked(transactionId)
+}
+
+func (point *ChargerPoint) setTransactionLocked(transactionId int) error {
 	if point.CurrentTransaction != 0 {
 		return errors.New("point already has current transaction")
 	}
@@ -87,27 +192,35 @@ func (point *ChargerPoint) SetCurrentTransaction(transactionId int) error {
 }
 
 func (point *ChargerPoint) RemoveCurrentTransaction() error {
+	defer point.lock()()
+	point.removeTransactionLocked()
+	return nil
+}
+
+func (point *ChargerPoint) removeTransactionLocked() {
 	point.CurrentTransaction = 0
 	point.MeterValue = 0
 	point.MeterQueue = nil
-	return nil
 }
 
 // EnqueueMeter snapshots the current meter value and SoC into the queue
 func (point *ChargerPoint) EnqueueMeter() {
-	point.mu.Lock()
-	defer point.mu.Unlock()
+	defer point.lock()()
 	point.MeterQueue = append(point.MeterQueue, MeterQueueEntry{
 		MeterValue: point.MeterValue,
 		Soc:        point.Soc,
 		Timestamp:  time.Now(),
 	})
+	if len(point.MeterQueue) > maxMeterQueue {
+		point.MeterQueue = point.MeterQueue[len(point.MeterQueue)-maxMeterQueue:]
+	}
 }
+
+const maxMeterQueue = 1000
 
 // DequeueMeter pops the first meter value from the queue
 func (point *ChargerPoint) DequeueMeter() *MeterQueueEntry {
-	point.mu.Lock()
-	defer point.mu.Unlock()
+	defer point.lock()()
 	if len(point.MeterQueue) == 0 {
 		return nil
 	}
@@ -118,8 +231,7 @@ func (point *ChargerPoint) DequeueMeter() *MeterQueueEntry {
 
 // GetMeterQueueSnapshot returns a copy of the meter queue
 func (point *ChargerPoint) GetMeterQueueSnapshot() []MeterQueueEntry {
-	point.mu.Lock()
-	defer point.mu.Unlock()
+	defer point.lock()()
 	result := make([]MeterQueueEntry, len(point.MeterQueue))
 	copy(result, point.MeterQueue)
 	return result
@@ -127,43 +239,45 @@ func (point *ChargerPoint) GetMeterQueueSnapshot() []MeterQueueEntry {
 
 // FlushMeterQueue clears all entries from the meter queue and returns the count
 func (point *ChargerPoint) FlushMeterQueue() int {
-	point.mu.Lock()
-	defer point.mu.Unlock()
+	defer point.lock()()
 	count := len(point.MeterQueue)
 	point.MeterQueue = nil
 	return count
 }
 
 // StartMeterQueuing initializes the meter queue stop channel and returns it
-func (point *ChargerPoint) StartMeterQueuing() chan bool {
-	point.StopMeterQueue() // clean up any existing
-	point.meterQueueStop = make(chan bool, 1)
+func (point *ChargerPoint) StartMeterQueuing() <-chan struct{} {
+	defer point.lock()()
+	point.stopMeterQueueLocked()
+	point.meterQueueStop = make(chan struct{})
 	return point.meterQueueStop
 }
 
 // StopMeterQueue stops the meter queuing goroutine if running
 func (point *ChargerPoint) StopMeterQueue() {
+	defer point.lock()()
+	point.stopMeterQueueLocked()
+}
+
+func (point *ChargerPoint) stopMeterQueueLocked() {
 	if point.meterQueueStop != nil {
-		select {
-		case point.meterQueueStop <- true:
-		default:
-		}
 		close(point.meterQueueStop)
 		point.meterQueueStop = nil
 	}
 }
 
 func (point *ChargerPoint) StartRemoteTransaction() error {
+	defer point.lock()()
 	if point.Status != StatusAvailable && point.Status != StatusReserved {
 		return errors.New("point is not available")
 	}
 
-	point.SetStatus(StatusPreparing)
-
+	point.setStatusLocked(StatusPreparing)
 	return nil
 }
 
 func (point *ChargerPoint) Authorize(idTag string) error {
+	defer point.lock()()
 	if point.Status == StatusAvailable || point.Status == StatusPreparing || point.Status == StatusReserved {
 		point.CurrentIdTag = idTag
 		return nil
@@ -173,103 +287,206 @@ func (point *ChargerPoint) Authorize(idTag string) error {
 }
 
 func (point *ChargerPoint) StartTransaction(transactionId int, txSettings TransactionSettings) error {
-	err := point.SetCurrentTransaction(transactionId)
-
-	if err != nil {
+	defer point.lock()()
+	if err := point.setTransactionLocked(transactionId); err != nil {
 		return err
 	}
-
-	// Clear any reservation when starting transaction
-	point.ReservationID = 0
-	point.ReservationIdTag = ""
-	point.ReservationExpiry = time.Time{}
-
-	point.SetStatus(StatusCharging)
-	point.startMeterIncrement(txSettings)
-
+	point.startChargingLocked(txSettings)
 	return nil
 }
 
 // StartChargingWithSettings transitions from Preparing to Charging and starts meter increment.
 // Expects SetCurrentTransaction to have been called already.
 func (point *ChargerPoint) StartChargingWithSettings(txSettings TransactionSettings) error {
+	defer point.lock()()
 	if point.CurrentTransaction == 0 {
 		return errors.New("no current transaction set")
 	}
+	point.startChargingLocked(txSettings)
+	return nil
+}
 
-	// Clear any reservation when starting transaction
+func (point *ChargerPoint) startChargingLocked(tx TransactionSettings) {
+	// A new charge clears any reservation.
 	point.ReservationID = 0
 	point.ReservationIdTag = ""
 	point.ReservationExpiry = time.Time{}
 
-	point.SetStatus(StatusCharging)
-	point.startMeterIncrement(txSettings)
+	point.setStatusLocked(StatusCharging)
+	point.stopEngineLocked()
+	point.session++
+	point.stop = make(chan struct{})
 
-	return nil
+	startSoc := tx.StartSOC
+	if point.profile.StartSoc != nil {
+		startSoc = *point.profile.StartSoc
+	}
+	point.Soc = clampSoc(float64(startSoc))
+
+	engine := &chargeEngine{
+		point:   point,
+		tx:      tx,
+		session: point.session,
+		stop:    point.stop,
+		// Without a configured power the battery "fills" at 10-11 kWh.
+		legacyFullWh: 10000 + rand.Float64()*1000,
+	}
+	go engine.run()
 }
 
-func (point *ChargerPoint) startMeterIncrement(tx TransactionSettings) {
-	point.stop = make(chan bool)
-	point.Soc = int16(tx.StartSOC)
-	stopValue := 10000 + rand.Float64()*1000
-	finalSOCReached := false
+// chargeEngine advances the meter of one charge run.
+type chargeEngine struct {
+	point        *ChargerPoint
+	tx           TransactionSettings
+	session      uint64
+	stop         chan struct{}
+	legacyFullWh float64
 
-	go func() {
-		ticker := time.NewTicker(10 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ticker.C:
-				// Skip increment while suspended
-				if point.Status == StatusSuspendedEV || point.Status == StatusSuspendedEVSE {
-					continue
-				}
+	accumulated    time.Duration
+	targetReached  bool
+	pauseTriggered bool
+}
 
-				point.MeterValue = utils.RoundFloat(point.MeterValue+tx.MeterStepWh, 2)
-				point.Soc = int16(math.Max(math.Min((point.MeterValue/stopValue)*100, 100), 0))
+func (engine *chargeEngine) run() {
+	resolution := MeterResolution
+	ticker := time.NewTicker(resolution)
+	defer ticker.Stop()
 
-				// Check configurable FinalSOC target
-				if !finalSOCReached && tx.FinalSOC > 0 && point.Soc >= int16(tx.FinalSOC) {
-					finalSOCReached = true
-					if tx.FinalSOCBehavior == "SuspendedEV" {
-						point.SetStatus(StatusSuspendedEV)
-					}
-					go func() {
-						if tx.StopDelaySec > 0 {
-							time.Sleep(time.Duration(tx.StopDelaySec) * time.Second)
-						}
-						point.StopTransaction()
-					}()
-					continue
-				}
-
-				if point.MeterValue >= stopValue {
-					point.StopTransaction()
-					return
-				}
-			case <-point.stop:
+	for {
+		select {
+		case <-ticker.C:
+			paused, finished := engine.advance(resolution)
+			if paused != nil {
+				paused()
+			}
+			if finished {
 				return
 			}
+		case <-engine.stop:
+			return
 		}
-	}()
+	}
+}
+
+// advance applies one tick. It returns the auto-pause callback to run outside
+// the lock, and whether the engine is done.
+func (engine *chargeEngine) advance(elapsed time.Duration) (func(), bool) {
+	point := engine.point
+	defer point.lock()()
+
+	if point.session != engine.session {
+		return nil, true
+	}
+	if point.Status == StatusSuspendedEV || point.Status == StatusSuspendedEVSE || point.Status == StatusFaulted {
+		return nil, false
+	}
+
+	profile := point.profile
+	if profile.PowerKW != nil && *profile.PowerKW > 0 {
+		added := *profile.PowerKW * 1000 * elapsed.Hours()
+		point.MeterValue = utils.RoundFloat(point.MeterValue+added, 3)
+	} else {
+		engine.accumulated += elapsed
+		if engine.accumulated < LegacyMeterPeriod {
+			return nil, false
+		}
+		engine.accumulated = 0
+		point.MeterValue = utils.RoundFloat(point.MeterValue+engine.tx.MeterStepWh, 2)
+	}
+
+	startSoc := engine.tx.StartSOC
+	if profile.StartSoc != nil {
+		startSoc = *profile.StartSoc
+	}
+	point.Soc = clampSoc(float64(startSoc) + point.MeterValue/engine.fullWhLocked()*100)
+
+	var paused func()
+	if profile.PauseAtSoc != nil && !engine.pauseTriggered && int(point.Soc) >= *profile.PauseAtSoc {
+		engine.pauseTriggered = true
+		point.Status = StatusSuspendedEV
+		paused = point.onAutoPause
+	}
+
+	target := engine.tx.FinalSOC
+	if profile.TargetSoc != nil {
+		target = *profile.TargetSoc
+	}
+	if target > 0 && int(point.Soc) >= target {
+		if !engine.targetReached {
+			engine.targetReached = true
+			if engine.tx.FinalSOCBehavior == "SuspendedEV" {
+				point.Status = StatusSuspendedEV
+			}
+			go point.finishAfter(time.Duration(engine.tx.StopDelaySec)*time.Second, engine.session, engine.stop)
+		}
+		return paused, false
+	}
+	if point.Soc >= 100 {
+		point.finishLocked()
+		return paused, true
+	}
+	return paused, false
+}
+
+// fullWhLocked is the energy that takes the battery from empty to full.
+func (engine *chargeEngine) fullWhLocked() float64 {
+	profile := engine.point.profile
+	if profile.BatteryCapacityKWh != nil && *profile.BatteryCapacityKWh > 0 {
+		return *profile.BatteryCapacityKWh * 1000
+	}
+	if profile.PowerKW == nil || *profile.PowerKW <= 0 {
+		return engine.legacyFullWh
+	}
+	if engine.point.capacityKWh != nil {
+		if capacity := engine.point.capacityKWh(); capacity > 0 {
+			return capacity * 1000
+		}
+	}
+	return DefaultBatteryCapacityKWh * 1000
+}
+
+// finishAfter stops the charge run after a delay, unless another run replaced it.
+func (point *ChargerPoint) finishAfter(delay time.Duration, session uint64, stop <-chan struct{}) {
+	select {
+	case <-time.After(delay):
+	case <-stop:
+		return
+	}
+	defer point.lock()()
+	if point.session == session {
+		point.finishLocked()
+	}
 }
 
 func (point *ChargerPoint) StopTransaction() error {
-	point.SetStatus(StatusFinishing)
+	defer point.lock()()
+	point.finishLocked()
+	return nil
+}
 
+func (point *ChargerPoint) finishLocked() {
+	point.setStatusLocked(StatusFinishing)
+	point.stopEngineLocked()
+}
+
+func (point *ChargerPoint) stopEngineLocked() {
 	if point.stop != nil {
-		point.stop <- true
 		close(point.stop)
 		point.stop = nil
 	}
-	return nil
+}
+
+// Shutdown stops every goroutine owned by the connector.
+func (point *ChargerPoint) Shutdown() {
+	defer point.lock()()
+	point.session++
+	point.stopEngineLocked()
+	point.stopMeterQueueLocked()
 }
 
 // SetFault sets a fault on the connector
 func (point *ChargerPoint) SetFault(errorCode ChargePointErrorCode, info string, vendorCode string) error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	point.Status = StatusFaulted
 	point.ErrorCode = errorCode
 	point.ErrorInfo = info
@@ -279,9 +496,7 @@ func (point *ChargerPoint) SetFault(errorCode ChargePointErrorCode, info string,
 
 // ClearFault clears the fault and returns to Available
 func (point *ChargerPoint) ClearFault() error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status != StatusFaulted {
 		return errors.New("connector is not in faulted state")
 	}
@@ -295,9 +510,7 @@ func (point *ChargerPoint) ClearFault() error {
 
 // SetReservation sets a reservation on the connector
 func (point *ChargerPoint) SetReservation(reservationID int, idTag string, expiry time.Time) error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status != StatusAvailable {
 		return errors.New("connector is not available for reservation")
 	}
@@ -311,9 +524,7 @@ func (point *ChargerPoint) SetReservation(reservationID int, idTag string, expir
 
 // CancelReservation cancels the current reservation
 func (point *ChargerPoint) CancelReservation() error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status != StatusReserved {
 		return errors.New("connector has no active reservation")
 	}
@@ -327,9 +538,7 @@ func (point *ChargerPoint) CancelReservation() error {
 
 // SetUnavailable sets the connector to unavailable
 func (point *ChargerPoint) SetUnavailable() error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status == StatusCharging {
 		return errors.New("cannot set unavailable while charging")
 	}
@@ -340,9 +549,7 @@ func (point *ChargerPoint) SetUnavailable() error {
 
 // SetAvailable sets the connector back to available
 func (point *ChargerPoint) SetAvailable() error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status == StatusCharging || point.Status == StatusPreparing {
 		return errors.New("cannot set available during active session")
 	}
@@ -355,9 +562,7 @@ func (point *ChargerPoint) SetAvailable() error {
 
 // PlugCable simulates plugging in the cable
 func (point *ChargerPoint) PlugCable() error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.CablePlugged {
 		return errors.New("cable already plugged")
 	}
@@ -368,9 +573,7 @@ func (point *ChargerPoint) PlugCable() error {
 
 // UnplugCable simulates unplugging the cable
 func (point *ChargerPoint) UnplugCable() error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if !point.CablePlugged {
 		return errors.New("cable not plugged")
 	}
@@ -386,9 +589,7 @@ func (point *ChargerPoint) UnplugCable() error {
 
 // IsReservationExpired checks if the current reservation has expired
 func (point *ChargerPoint) IsReservationExpired() bool {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status != StatusReserved {
 		return false
 	}
@@ -398,9 +599,7 @@ func (point *ChargerPoint) IsReservationExpired() bool {
 
 // CheckReservationIdTag checks if the idTag matches the reservation
 func (point *ChargerPoint) CheckReservationIdTag(idTag string) bool {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status != StatusReserved {
 		return true // No reservation, any tag is ok
 	}
@@ -410,9 +609,7 @@ func (point *ChargerPoint) CheckReservationIdTag(idTag string) bool {
 
 // SuspendEV suspends charging from EV side
 func (point *ChargerPoint) SuspendEV() error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status != StatusCharging && point.Status != StatusSuspendedEVSE {
 		return errors.New("not charging or suspended")
 	}
@@ -423,9 +620,7 @@ func (point *ChargerPoint) SuspendEV() error {
 
 // SuspendEVSE suspends charging from EVSE side
 func (point *ChargerPoint) SuspendEVSE() error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status != StatusCharging && point.Status != StatusSuspendedEV {
 		return errors.New("not charging or suspended")
 	}
@@ -436,13 +631,15 @@ func (point *ChargerPoint) SuspendEVSE() error {
 
 // ResumeCharging resumes charging from suspended state
 func (point *ChargerPoint) ResumeCharging() error {
-	point.mu.Lock()
-	defer point.mu.Unlock()
-
+	defer point.lock()()
 	if point.Status != StatusSuspendedEV && point.Status != StatusSuspendedEVSE {
 		return errors.New("not in suspended state")
 	}
 
 	point.Status = StatusCharging
 	return nil
+}
+
+func clampSoc(value float64) int16 {
+	return int16(math.Max(0, math.Min(100, value)))
 }

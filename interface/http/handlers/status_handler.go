@@ -85,7 +85,8 @@ func (h *StatusHandler) GetTransactions(w http.ResponseWriter, r *http.Request) 
 	active := station.GetActiveTransactions()
 
 	transactions := make([]dto.TransactionResponse, len(active))
-	for i, point := range active {
+	for i, live := range active {
+		point := live.Snapshot()
 		transactions[i] = dto.TransactionResponse{
 			TransactionID: point.CurrentTransaction,
 			ConnectorID:   point.ID,

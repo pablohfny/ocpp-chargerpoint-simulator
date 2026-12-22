@@ -135,3 +135,13 @@ func (c *OCPPConfiguration) GetKeys(keyNames []string) ([]OCPPConfigKey, []strin
 
 	return found, unknown
 }
+
+// Override sets a value regardless of the read-only flag; the simulator uses
+// it to describe the charger it is pretending to be.
+func (c *OCPPConfiguration) Override(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if configKey, exists := c.keys[key]; exists {
+		configKey.Value = value
+	}
+}

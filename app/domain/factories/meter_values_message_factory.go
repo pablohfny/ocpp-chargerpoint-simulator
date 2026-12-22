@@ -19,6 +19,7 @@ func CreateMeterValuesCall(connectorId int, transactionId int, value float64, so
 		"sampledValue": []map[string]any{energyValue, socValue},
 	}
 	return CreateCallMessage("MeterValues", map[string]any{
+		"connectorId":   connectorId,
 		"transactionId": transactionId,
 		"meterValue":    []map[string]any{meterValue},
 	}, connectorId)

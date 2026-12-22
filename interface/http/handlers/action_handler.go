@@ -45,7 +45,7 @@ func (h *ActionHandler) PlugCable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.PlugCable(); err != nil {
 		writeError(w, http.StatusBadRequest, "PLUG_FAILED", err.Error())
 		return
@@ -56,7 +56,7 @@ func (h *ActionHandler) PlugCable(w http.ResponseWriter, r *http.Request) {
 		Message:        "Cable plugged",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -75,7 +75,7 @@ func (h *ActionHandler) UnplugCable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.UnplugCable(); err != nil {
 		writeError(w, http.StatusBadRequest, "UNPLUG_FAILED", err.Error())
 		return
@@ -86,7 +86,7 @@ func (h *ActionHandler) UnplugCable(w http.ResponseWriter, r *http.Request) {
 		Message:        "Cable unplugged",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -105,7 +105,7 @@ func (h *ActionHandler) SetPreparing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.StartRemoteTransaction(); err != nil {
 		writeError(w, http.StatusBadRequest, "PREPARING_FAILED", err.Error())
 		return
@@ -118,7 +118,7 @@ func (h *ActionHandler) SetPreparing(w http.ResponseWriter, r *http.Request) {
 		Message:        "Connector set to Preparing",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -143,7 +143,7 @@ func (h *ActionHandler) StartCharging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 
 	// Simulate local start flow
 	if err := point.StartRemoteTransaction(); err != nil {
@@ -159,7 +159,7 @@ func (h *ActionHandler) StartCharging(w http.ResponseWriter, r *http.Request) {
 		Message:        "Charging initiated, awaiting authorization",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -178,7 +178,7 @@ func (h *ActionHandler) StopCharging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 
 	if err := point.StopTransaction(); err != nil {
 		writeError(w, http.StatusBadRequest, "STOP_FAILED", err.Error())
@@ -192,7 +192,7 @@ func (h *ActionHandler) StopCharging(w http.ResponseWriter, r *http.Request) {
 		Message:        "Charging stopped",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -249,8 +249,17 @@ func (h *ActionHandler) SetFault(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
-	point.SetFault(entities.ChargePointErrorCode(req.ErrorCode), req.Info, req.VendorErrorCode)
+	errorCode := entities.ChargePointErrorCode(req.ErrorCode)
+	if errorCode == "" {
+		errorCode = entities.ErrorOtherError
+	}
+	if !errorCode.Valid() {
+		writeError(w, http.StatusBadRequest, "INVALID_ERROR_CODE", "errorCode is not an OCPP 1.6 error code")
+		return
+	}
+
+	previousStatus := point.GetStatusString()
+	point.SetFault(errorCode, req.Info, req.VendorErrorCode)
 	h.stationService.TriggerStatusNotification(connectorID)
 
 	writeJSON(w, http.StatusOK, dto.ActionResponse{
@@ -258,7 +267,7 @@ func (h *ActionHandler) SetFault(w http.ResponseWriter, r *http.Request) {
 		Message:        "Fault set",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -277,7 +286,7 @@ func (h *ActionHandler) ClearFault(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.ClearFault(); err != nil {
 		writeError(w, http.StatusBadRequest, "CLEAR_FAULT_FAILED", err.Error())
 		return
@@ -290,7 +299,7 @@ func (h *ActionHandler) ClearFault(w http.ResponseWriter, r *http.Request) {
 		Message:        "Fault cleared",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -309,7 +318,7 @@ func (h *ActionHandler) SetUnavailable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.SetUnavailable(); err != nil {
 		writeError(w, http.StatusBadRequest, "SET_UNAVAILABLE_FAILED", err.Error())
 		return
@@ -322,7 +331,7 @@ func (h *ActionHandler) SetUnavailable(w http.ResponseWriter, r *http.Request) {
 		Message:        "Connector set to unavailable",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -341,7 +350,7 @@ func (h *ActionHandler) SetAvailable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.SetAvailable(); err != nil {
 		writeError(w, http.StatusBadRequest, "SET_AVAILABLE_FAILED", err.Error())
 		return
@@ -354,7 +363,7 @@ func (h *ActionHandler) SetAvailable(w http.ResponseWriter, r *http.Request) {
 		Message:        "Connector set to available",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -379,7 +388,7 @@ func (h *ActionHandler) SetReservation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	expiry := time.Now().Add(time.Duration(req.ExpiryMinutes) * time.Minute)
 	if err := point.SetReservation(req.ReservationID, req.IdTag, expiry); err != nil {
 		writeError(w, http.StatusBadRequest, "RESERVATION_FAILED", err.Error())
@@ -393,7 +402,7 @@ func (h *ActionHandler) SetReservation(w http.ResponseWriter, r *http.Request) {
 		Message:        "Reservation set",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -412,7 +421,7 @@ func (h *ActionHandler) CancelReservation(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.CancelReservation(); err != nil {
 		writeError(w, http.StatusBadRequest, "CANCEL_RESERVATION_FAILED", err.Error())
 		return
@@ -425,7 +434,7 @@ func (h *ActionHandler) CancelReservation(w http.ResponseWriter, r *http.Request
 		Message:        "Reservation cancelled",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -444,7 +453,7 @@ func (h *ActionHandler) SuspendEV(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.SuspendEV(); err != nil {
 		writeError(w, http.StatusBadRequest, "SUSPEND_EV_FAILED", err.Error())
 		return
@@ -457,7 +466,7 @@ func (h *ActionHandler) SuspendEV(w http.ResponseWriter, r *http.Request) {
 		Message:        "Charging suspended (EV)",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -476,7 +485,7 @@ func (h *ActionHandler) SuspendEVSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.SuspendEVSE(); err != nil {
 		writeError(w, http.StatusBadRequest, "SUSPEND_EVSE_FAILED", err.Error())
 		return
@@ -489,7 +498,7 @@ func (h *ActionHandler) SuspendEVSE(w http.ResponseWriter, r *http.Request) {
 		Message:        "Charging suspended (EVSE)",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -508,7 +517,7 @@ func (h *ActionHandler) ResumeCharging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := point.ResumeCharging(); err != nil {
 		writeError(w, http.StatusBadRequest, "RESUME_FAILED", err.Error())
 		return
@@ -521,7 +530,7 @@ func (h *ActionHandler) ResumeCharging(w http.ResponseWriter, r *http.Request) {
 		Message:        "Charging resumed",
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 
@@ -603,7 +612,7 @@ func (h *ActionHandler) ManualSetStatus(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	previousStatus := string(point.Status)
+	previousStatus := point.GetStatusString()
 	if err := h.stationService.ManualSetStatus(connectorID, req.Status); err != nil {
 		writeError(w, http.StatusBadRequest, "SET_STATUS_FAILED", err.Error())
 		return
@@ -614,7 +623,7 @@ func (h *ActionHandler) ManualSetStatus(w http.ResponseWriter, r *http.Request) 
 		Message:        "Status set to " + req.Status,
 		ConnectorID:    connectorID,
 		PreviousStatus: previousStatus,
-		NewStatus:      string(point.Status),
+		NewStatus:      point.GetStatusString(),
 	})
 }
 

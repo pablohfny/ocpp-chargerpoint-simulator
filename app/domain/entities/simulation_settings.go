@@ -119,29 +119,28 @@ func NewSimulationSettings() *SimulationSettings {
 
 // ApplyDelay applies the configured delay for an operation
 func (s *SimulationSettings) ApplyDelay(operation string) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	delays := s.GetDelays()
 
 	var delayMs int
 	switch operation {
 	case "BootNotification":
-		delayMs = s.Delays.BootNotificationDelayMs
+		delayMs = delays.BootNotificationDelayMs
 	case "Authorize":
-		delayMs = s.Delays.AuthorizationDelayMs
+		delayMs = delays.AuthorizationDelayMs
 	case "StartTransaction":
-		delayMs = s.Delays.StartTransactionDelayMs
+		delayMs = delays.StartTransactionDelayMs
 	case "StopTransaction":
-		delayMs = s.Delays.StopTransactionDelayMs
+		delayMs = delays.StopTransactionDelayMs
 	case "StatusNotification":
-		delayMs = s.Delays.StatusNotificationDelayMs
+		delayMs = delays.StatusNotificationDelayMs
 	case "Heartbeat":
-		delayMs = s.Delays.HeartbeatDelayMs
+		delayMs = delays.HeartbeatDelayMs
 	case "MeterValues":
-		delayMs = s.Delays.MeterValuesDelayMs
+		delayMs = delays.MeterValuesDelayMs
 	case "RemoteStart":
-		delayMs = s.Delays.RemoteStartDelayMs
+		delayMs = delays.RemoteStartDelayMs
 	case "RemoteStop":
-		delayMs = s.Delays.RemoteStopDelayMs
+		delayMs = delays.RemoteStopDelayMs
 	}
 
 	if delayMs > 0 {
@@ -309,4 +308,33 @@ func (s *SimulationSettings) SetTransaction(tx TransactionSettings) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Transaction = tx
+}
+
+// SimulationSnapshot is a detached copy of every simulation setting.
+type SimulationSnapshot struct {
+	ManualMode       bool                     `json:"manualMode"`
+	Delays           DelaySettings            `json:"delays"`
+	FailureRates     FailureRateSettings      `json:"failureRates"`
+	ErrorInjection   ErrorInjectionSettings   `json:"errorInjection"`
+	ChargingBehavior ChargingBehaviorSettings `json:"chargingBehavior"`
+	Transaction      TransactionSettings      `json:"transaction"`
+}
+
+// Snapshot copies the settings.
+func (s *SimulationSettings) Snapshot() SimulationSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return SimulationSnapshot{s.ManualMode, s.Delays, s.FailureRates, s.ErrorInjection, s.ChargingBehavior, s.Transaction}
+}
+
+// Apply replaces every setting.
+func (s *SimulationSettings) Apply(v SimulationSnapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ManualMode = v.ManualMode
+	s.Delays = v.Delays
+	s.FailureRates = v.FailureRates
+	s.ErrorInjection = v.ErrorInjection
+	s.ChargingBehavior = v.ChargingBehavior
+	s.Transaction = v.Transaction
 }
