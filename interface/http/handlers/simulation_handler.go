@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -39,8 +38,12 @@ func (h *SimulationHandler) GetSimulationSettings(w http.ResponseWriter, r *http
 // SetSimulationSettings updates all simulation settings
 func (h *SimulationHandler) SetSimulationSettings(w http.ResponseWriter, r *http.Request) {
 	var req dto.SimulationSettingsResponse
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		return
+	}
+
+	if !withinLimit(w, "finalSOCBehavior", req.Transaction.FinalSOCBehavior, entities.MaxIdTagLength) {
 		return
 	}
 
@@ -66,7 +69,7 @@ func (h *SimulationHandler) GetDelays(w http.ResponseWriter, r *http.Request) {
 // SetDelays updates delay settings
 func (h *SimulationHandler) SetDelays(w http.ResponseWriter, r *http.Request) {
 	var req dto.DelaySettingsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
@@ -98,7 +101,7 @@ func (h *SimulationHandler) GetFailureRates(w http.ResponseWriter, r *http.Reque
 // SetFailureRates updates failure rate settings
 func (h *SimulationHandler) SetFailureRates(w http.ResponseWriter, r *http.Request) {
 	var req dto.FailureRatesRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
@@ -126,7 +129,7 @@ func (h *SimulationHandler) GetErrorInjection(w http.ResponseWriter, r *http.Req
 // SetErrorInjection updates error injection settings
 func (h *SimulationHandler) SetErrorInjection(w http.ResponseWriter, r *http.Request) {
 	var req dto.ErrorInjectionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
@@ -155,8 +158,12 @@ func (h *SimulationHandler) GetTransactionSettings(w http.ResponseWriter, r *htt
 // SetTransactionSettings updates transaction settings
 func (h *SimulationHandler) SetTransactionSettings(w http.ResponseWriter, r *http.Request) {
 	var req dto.TransactionSettingsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+		return
+	}
+
+	if !withinLimit(w, "finalSOCBehavior", req.FinalSOCBehavior, entities.MaxIdTagLength) {
 		return
 	}
 
@@ -192,7 +199,7 @@ func (h *SimulationHandler) GetManualMode(w http.ResponseWriter, r *http.Request
 // SetManualMode toggles manual mode
 func (h *SimulationHandler) SetManualMode(w http.ResponseWriter, r *http.Request) {
 	var req dto.ManualModeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}

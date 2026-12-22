@@ -16,6 +16,8 @@ const (
 	OCPIEventCommandResult OCPIEventKind = "command_result"
 	OCPIEventCommandSent   OCPIEventKind = "command_sent"
 	OCPIEventAuthFailed    OCPIEventKind = "auth_failed"
+	OCPIEventHandshake     OCPIEventKind = "handshake"
+	OCPIEventPull          OCPIEventKind = "pull"
 )
 
 // OCPI event directions.

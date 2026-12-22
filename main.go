@@ -1,16 +1,16 @@
 package main
 
 import (
-	"EV-Client-Simulator/app/domain/entities"
+	"EV-Client-Simulator/app/fleet"
 	"EV-Client-Simulator/app/services"
 	"EV-Client-Simulator/config"
 	infrastructure_http "EV-Client-Simulator/infrastructure/http"
-	infrastructure_messaging "EV-Client-Simulator/infrastructure/messaging"
+	"EV-Client-Simulator/infrastructure/messaging"
 	"EV-Client-Simulator/infrastructure/persistence"
 	interface_http "EV-Client-Simulator/interface/http"
 	"EV-Client-Simulator/interface/http/dto"
 	"EV-Client-Simulator/interface/http/middleware"
-	interface_messaging "EV-Client-Simulator/interface/messaging"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -21,30 +21,35 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// version is overridden at build time with -ldflags "-X main.version=...".
+var version = "2.0.0-dev"
+
 func main() {
-	// Load configuration
+	if err := run(); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	cfg := config.Load()
 
-	if cfg.ServerAddr == "" {
-		fmt.Println("Error: serverAddr is required")
-		os.Exit(1)
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if _, err := messaging.ParseEndpoint(cfg.ServerAddr, "probe"); err != nil {
+		return err
 	}
 
-	// Create WebSocket client
-	client, err := infrastructure_messaging.NewWebsocketClient(cfg.ServerAddr, cfg.ClientID)
-	if err != nil {
-		fmt.Printf("Error creating client: %v\n", err)
-		os.Exit(1)
-	}
-
-	// Create station and messaging controller
-	station := entities.NewChargerStation(cfg.ClientID)
-	stationController := interface_messaging.NewChargerStationMessagingController(&station, client)
-
-	// Create HTTP server
-	httpServer := infrastructure_http.NewServer(cfg.HTTPPort)
-
-	basicAuth := middleware.BasicAuth("NuCharge Simulator", cfg.SimUser, cfg.SimPass)
+	auth := middleware.NewAuthenticator(middleware.AuthConfig{
+		Realm:      "NuCharge Simulator",
+		User:       cfg.BasicUser(),
+		Pass:       cfg.SimPass,
+		Token:      cfg.APIToken,
+		TrustProxy: cfg.TrustProxy,
+	})
+	router := interface_http.NewRouter(auth)
+	fleetMode := cfg.Mode == config.ModeFleet
 
 	// Settings are env-seeded and then overlaid with whatever the Config tab
 	// persisted, so the file wins over the environment on every boot.
@@ -56,27 +61,36 @@ func main() {
 		fmt.Printf("Warning: could not load settings: %v\n", err)
 	}
 
-	ocpi := setupOCPI(cfg, httpServer.Router(), basicAuth, settingsService)
+	chargers := fleet.New(fleet.Options{
+		ServerAddr:      cfg.ServerAddr,
+		AllowPlaintext:  cfg.AllowPlaintextAuth,
+		MaxChargers:     cfg.MaxChargers,
+		DefaultID:       cfg.DefaultChargerID(),
+		Store:           persistence.NewFleetStore(filepath.Join(cfg.DataDir, "fleet.json")),
+		BatteryCapacity: settingsService.BatteryCapacityKWh,
+		GenericErrors:   fleetMode,
+	})
+	if err := chargers.Start(); err != nil {
+		return err
+	}
+	defer chargers.Close()
 
-	pipelineService := services.NewPipelineService(
-		stationController.GetService(),
-		ocpi.partners,
-		ocpi.events,
-		ocpi.commands,
-		settingsService,
-	)
+	var pipelineService *services.PipelineService
+	if !fleetMode {
+		ocpi := setupOCPI(cfg, router, auth, settingsService)
+		if charger, err := chargers.Default(); err == nil {
+			// The default charger cannot be deleted, so this stays valid.
+			pipelineService = services.NewPipelineService(
+				charger.Service(), ocpi.partners, ocpi.events, ocpi.commands, settingsService,
+			)
+		}
+	}
 
-	// Register HTTP routes
-	interface_http.RegisterRoutes(httpServer.Router(), interface_http.RouteDependencies{
-		StationService: stationController.GetService(),
-		LogService:     stationController.GetLogService(),
-		ClientID:       cfg.ClientID,
-		ServerAddr:     cfg.ServerAddr,
-		Connected:      stationController.IsConnected(),
-		ReconnectFunc:  stationController.Reconnect,
-		DisconnectFunc: stationController.Disconnect,
-		Settings:       settingsService,
-		Pipeline:       pipelineService,
+	interface_http.RegisterRoutes(router, interface_http.RouteDependencies{
+		Fleet:      chargers,
+		ServerAddr: cfg.ServerAddr,
+		Settings:   settingsService,
+		Pipeline:   pipelineService,
 		Runtime: dto.RuntimeInfo{
 			ServerAddr:   cfg.ServerAddr,
 			ClientID:     cfg.ClientID,
@@ -84,46 +98,40 @@ func main() {
 			AuthEnabled:  cfg.AuthEnabled(),
 			PartnersPath: cfg.OCPIDataPath,
 		},
-		BasicAuth: basicAuth,
+		Auth:      auth,
+		FleetMode: fleetMode,
+		Version:   version,
 	})
 
-	// Start HTTP server in background
-	go func() {
-		if err := httpServer.Start(); err != nil {
-			fmt.Printf("HTTP server error: %v\n", err)
-		}
-	}()
+	server := infrastructure_http.NewServer(cfg.BindAddr, cfg.HTTPPort, router)
 
-	fmt.Printf("OCPP Simulator started\n")
-	fmt.Printf("  Client ID: %s\n", cfg.ClientID)
-	fmt.Printf("  Server: %s\n", cfg.ServerAddr)
-	fmt.Printf("  HTTP API: http://localhost:%s/api/v1\n", cfg.HTTPPort)
-	fmt.Printf("  Cockpit: http://localhost:%s/ (%d parceiro(s) OCPI)\n", cfg.HTTPPort, len(ocpi.partners.List()))
-	fmt.Printf("  Painel legado: http://localhost:%s/legacy\n", cfg.HTTPPort)
-	fmt.Printf("  OCPI data: %s\n", cfg.OCPIDataPath)
-	fmt.Printf("  Settings: %s\n", cfg.SettingsPath)
-	if cfg.AuthEnabled() {
-		fmt.Printf("  Basic auth: enabled (user %s)\n", cfg.SimUser)
+	fmt.Printf("OCPP Simulator %s started (mode %s)\n", version, cfg.Mode)
+	fmt.Printf("  Default charger: %q\n", cfg.DefaultChargerID())
+	fmt.Printf("  Chargers: %d of %d\n", len(chargers.List()), cfg.MaxChargers)
+	fmt.Printf("  HTTP API: http://%s:%s/api/v2\n", cfg.BindAddr, cfg.HTTPPort)
+	fmt.Printf("  Data: %s\n", cfg.DataDir)
+	if auth.Enabled() {
+		fmt.Printf("  Auth: %v\n", auth.Kinds())
 	} else {
-		fmt.Printf("  Basic auth: disabled (set SIM_USER/SIM_PASS to enable)\n")
-	}
-	if settingsService.Get().OCPIBaseURL == "" {
-		fmt.Printf("  OCPI base URL: not set (set OCPI_SIM_BASE_URL or fill it in the Config tab)\n")
+		fmt.Printf("  Auth: disabled, loopback only\n")
 	}
 
-	// Handle graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	serveError := make(chan error, 1)
+	go func() { serveError <- server.Start() }()
 
-	go func() {
-		<-sigChan
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case <-signals:
 		fmt.Println("\nShutting down...")
-		stationController.Disconnect()
-		os.Exit(0)
-	}()
-
-	// Start the messaging controller (blocking)
-	stationController.Init()
+		return nil
+	case err := <-serveError:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return fmt.Errorf("HTTP server: %w", err)
+	}
 }
 
 // ocpiServices are the OCPI building blocks the pipeline orchestrator reuses.
@@ -137,7 +145,7 @@ type ocpiServices struct {
 func setupOCPI(
 	cfg *config.Config,
 	router *chi.Mux,
-	basicAuth func(http.Handler) http.Handler,
+	auth *middleware.Authenticator,
 	settings *services.AppSettingsService,
 ) ocpiServices {
 	partnerStore := persistence.NewOCPIPartnerStore(cfg.OCPIDataPath)
@@ -153,14 +161,19 @@ func setupOCPI(
 		fmt.Printf("Warning: could not load OCPI events: %v\n", err)
 	}
 
-	commandService := services.NewOCPICommandService(partnerService, eventService, infrastructure_http.NewOCPIClient())
+	client := infrastructure_http.NewOCPIClient()
+	commandService := services.NewOCPICommandService(partnerService, eventService, client)
 
 	interface_http.RegisterOCPIRoutes(router, interface_http.OCPIDependencies{
 		Partners:  partnerService,
 		Events:    eventService,
 		Commands:  commandService,
+		Handshake: services.NewOCPIHandshakeService(partnerService, eventService, client),
 		Settings:  settings,
-		BasicAuth: basicAuth,
+		BasicAuth: auth.Require,
+		// Its own count: a platform with a wrong token must not use up the
+		// operator's attempts.
+		TrustProxy: cfg.TrustProxy,
 	})
 
 	return ocpiServices{partners: partnerService, events: eventService, commands: commandService}

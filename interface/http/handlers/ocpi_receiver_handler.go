@@ -13,7 +13,7 @@ import (
 )
 
 // maxReceiverBodyBytes bounds an inbound OCPI push body.
-const maxReceiverBodyBytes = 8 * 1024 * 1024
+const maxReceiverBodyBytes = 1 << 20
 
 // OCPIReceiverHandler serves the endpoints our platform pushes data to. These
 // routes are NOT behind basic auth: they are authenticated with the partner's
@@ -21,11 +21,28 @@ const maxReceiverBodyBytes = 8 * 1024 * 1024
 type OCPIReceiverHandler struct {
 	partners *services.OCPIPartnerService
 	events   *services.OCPIEventService
+	limiter  AttemptLimiter
+}
+
+// AttemptLimiter slows down token guessing.
+type AttemptLimiter interface {
+	// Evaluate runs check under the limit of the request's address. evaluated
+	// is false when the request must be turned away unchecked.
+	Evaluate(r *http.Request, check func() bool) (ok, evaluated bool)
+}
+
+// authorize checks the OCPI token of an inbound request.
+func authorize(limiter AttemptLimiter, partners *services.OCPIPartnerService, slug string, r *http.Request) (ok, evaluated bool) {
+	check := func() bool { return partners.Authorizes(slug, r.Header.Get("Authorization")) }
+	if limiter == nil {
+		return check(), true
+	}
+	return limiter.Evaluate(r, check)
 }
 
 // NewOCPIReceiverHandler creates the receiver handler.
-func NewOCPIReceiverHandler(partners *services.OCPIPartnerService, events *services.OCPIEventService) *OCPIReceiverHandler {
-	return &OCPIReceiverHandler{partners: partners, events: events}
+func NewOCPIReceiverHandler(partners *services.OCPIPartnerService, events *services.OCPIEventService, limiter AttemptLimiter) *OCPIReceiverHandler {
+	return &OCPIReceiverHandler{partners: partners, events: events, limiter: limiter}
 }
 
 // HandlePush returns a handler that validates the partner token and records the
@@ -52,7 +69,21 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 		return
 	}
 
-	body := readBody(r)
+	authorized, evaluated := authorize(h.limiter, h.partners, partner.Slug, r)
+	if !evaluated {
+		writeOCPI(w, http.StatusTooManyRequests, nil, entities.OCPIStatusInvalidParameters, "Too many failed attempts")
+		return
+	}
+
+	// Nothing an unauthenticated caller sends is stored.
+	var body json.RawMessage
+	if authorized {
+		var fits bool
+		if body, fits = readBody(r); !fits {
+			writeOCPI(w, http.StatusRequestEntityTooLarge, nil, entities.OCPIStatusInvalidParameters, "Body is larger than 1 MiB")
+			return
+		}
+	}
 
 	event := entities.OCPIEvent{
 		PartnerSlug: partner.Slug,
@@ -64,7 +95,7 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 		CommandUID:  commandUID,
 	}
 
-	if !partner.MatchesAuthorization(r.Header.Get("Authorization")) {
+	if !authorized {
 		event.Kind = entities.OCPIEventAuthFailed
 		event.AuthFailed = true
 		event.StatusCode = http.StatusUnauthorized
@@ -84,21 +115,25 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 	writeOCPI(w, http.StatusOK, nil, entities.OCPIStatusSuccess, "Success")
 }
 
-// readBody reads and normalizes the request body into valid JSON, or nil.
-func readBody(r *http.Request) json.RawMessage {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxReceiverBodyBytes))
+// readBody reads and normalizes the request body into valid JSON, or nil. It
+// reports whether the body was within the limit.
+func readBody(r *http.Request) (json.RawMessage, bool) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxReceiverBodyBytes+1))
+	if len(raw) > maxReceiverBodyBytes {
+		return nil, false
+	}
 	if err != nil || len(raw) == 0 {
-		return nil
+		return nil, true
 	}
 	if json.Valid(raw) {
-		return raw
+		return raw, true
 	}
-	// Keep unparseable payloads visible in the feed as a JSON string.
-	encoded, err := json.Marshal(string(raw))
+	// Keep the start of an unparseable payload visible as a JSON string.
+	encoded, err := json.Marshal(entities.Truncate(string(raw), entities.MaxLoggedFrameBytes))
 	if err != nil {
-		return nil
+		return nil, true
 	}
-	return encoded
+	return encoded, true
 }
 
 // writeOCPI writes an OCPI response envelope.

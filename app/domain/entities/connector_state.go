@@ -15,6 +15,28 @@ const (
 	StatusFaulted       ConnectorStatus = "Faulted"
 )
 
+// Valid reports whether the value is an OCPP 1.6 ChargePointStatus.
+func (s ConnectorStatus) Valid() bool {
+	switch s {
+	case StatusAvailable, StatusPreparing, StatusCharging, StatusSuspendedEV, StatusSuspendedEVSE,
+		StatusFinishing, StatusReserved, StatusUnavailable, StatusFaulted:
+		return true
+	}
+	return false
+}
+
+// Valid reports whether the value is an OCPP 1.6 ChargePointErrorCode.
+func (c ChargePointErrorCode) Valid() bool {
+	switch c {
+	case ErrorNoError, ErrorConnectorLockFailure, ErrorEVCommunicationError, ErrorGroundFailure,
+		ErrorHighTemperature, ErrorInternalError, ErrorLocalListConflict, ErrorOtherError,
+		ErrorOverCurrentFailure, ErrorOverVoltage, ErrorPowerMeterFailure, ErrorPowerSwitchFailure,
+		ErrorReaderFailure, ErrorResetFailure, ErrorUnderVoltage, ErrorWeakSignal:
+		return true
+	}
+	return false
+}
+
 // ChargePointErrorCode represents OCPP 1.6 error codes
 type ChargePointErrorCode string
 

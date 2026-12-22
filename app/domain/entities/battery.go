@@ -30,7 +30,8 @@ func DeriveBatteryPercent(soc int16, meterWh, capacityKWh float64) int {
 
 // BatteryPercent returns the connector's battery level for the given capacity.
 func (point *ChargerPoint) BatteryPercent(capacityKWh float64) int {
-	return DeriveBatteryPercent(point.Soc, point.MeterValue, capacityKWh)
+	snapshot := point.Snapshot()
+	return DeriveBatteryPercent(snapshot.Soc, snapshot.MeterValue, capacityKWh)
 }
 
 // clampPercent bounds a percentage to the 0..100 range.

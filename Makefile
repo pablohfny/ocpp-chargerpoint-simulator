@@ -1,4 +1,4 @@
-.PHONY: build run run-local run-dev clean
+.PHONY: build run run-local run-dev test clean
 
 # Local overrides (copy .env.example to .env); never committed
 -include .env
@@ -21,6 +21,11 @@ run-dev:
 	@test -n "$(DEV_SERVER_ADDR)" || (echo "DEV_SERVER_ADDR is not set, see .env.example" && exit 1)
 	CGO_ENABLED=0 go run . --serverAddr $(DEV_SERVER_ADDR) --clientId virtual --httpPort 8080
 
+# Vet and test with the race detector
+test:
+	go vet ./...
+	go test -race ./...
+
 # Clean build artifacts
 clean:
-	rm -f simulator
+	rm -f simulator main

@@ -39,3 +39,8 @@ func (s *ConfigurationService) GetKey(key string) (*entities.OCPPConfigKey, bool
 func (s *ConfigurationService) GetAllKeys() []entities.OCPPConfigKey {
 	return s.config.GetAllKeys()
 }
+
+// Override sets a value regardless of the read-only flag.
+func (s *ConfigurationService) Override(key, value string) {
+	s.config.Override(key, value)
+}

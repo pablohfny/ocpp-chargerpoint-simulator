@@ -3,7 +3,6 @@ package persistence
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 
 	"EV-Client-Simulator/app/domain/entities"
 )
@@ -48,18 +47,10 @@ func (s *AppSettingsStore) Load() (entities.AppSettings, error) {
 // Save writes the settings, creating the parent directory if needed. The write
 // is atomic so a crash cannot leave a truncated settings file.
 func (s *AppSettingsStore) Save(settings entities.AppSettings) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
-
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return writeFileAtomic(s.path, data)
 }

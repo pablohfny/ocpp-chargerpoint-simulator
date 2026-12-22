@@ -115,6 +115,9 @@ type MeterSentResponse struct {
 // NewConnectorResponse creates a ConnectorResponse from a ChargerPoint,
 // deriving the battery level from the given virtual battery capacity.
 func NewConnectorResponse(point *entities.ChargerPoint, batteryCapacityKWh float64) ConnectorResponse {
+	snapshot := point.Snapshot()
+	battery := entities.DeriveBatteryPercent(snapshot.Soc, snapshot.MeterValue, batteryCapacityKWh)
+	point = &snapshot
 	return ConnectorResponse{
 		ID:                 point.ID,
 		Status:             string(point.Status),
@@ -129,7 +132,7 @@ func NewConnectorResponse(point *entities.ChargerPoint, batteryCapacityKWh float
 		ReservationIdTag:   point.ReservationIdTag,
 		ReservationExpiry:  point.ReservationExpiry,
 		CablePlugged:       point.CablePlugged,
-		BatteryPercent:     point.BatteryPercent(batteryCapacityKWh),
+		BatteryPercent:     battery,
 		BatteryCapacityKWh: batteryCapacityKWh,
 	}
 }

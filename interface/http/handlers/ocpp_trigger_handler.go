@@ -1,9 +1,9 @@
 package handlers
 
 import (
-	"encoding/json"
 	"net/http"
 
+	"EV-Client-Simulator/app/domain/entities"
 	"EV-Client-Simulator/app/services"
 	"EV-Client-Simulator/interface/http/dto"
 )
@@ -32,7 +32,9 @@ func (h *OCPPTriggerHandler) TriggerBootNotification(w http.ResponseWriter, r *h
 // TriggerStatusNotification triggers a StatusNotification message
 func (h *OCPPTriggerHandler) TriggerStatusNotification(w http.ResponseWriter, r *http.Request) {
 	var req dto.TriggerMessageRequest
-	json.NewDecoder(r.Body).Decode(&req)
+	if !decodeOptional(w, r, &req) {
+		return
+	}
 
 	if req.ConnectorID > 0 {
 		h.stationService.TriggerStatusNotification(req.ConnectorID)
@@ -50,7 +52,9 @@ func (h *OCPPTriggerHandler) TriggerStatusNotification(w http.ResponseWriter, r 
 // TriggerMeterValues triggers a MeterValues message
 func (h *OCPPTriggerHandler) TriggerMeterValues(w http.ResponseWriter, r *http.Request) {
 	var req dto.TriggerMessageRequest
-	json.NewDecoder(r.Body).Decode(&req)
+	if !decodeOptional(w, r, &req) {
+		return
+	}
 
 	if req.ConnectorID > 0 {
 		h.stationService.TriggerMeterValues(req.ConnectorID)
@@ -76,13 +80,16 @@ func (h *OCPPTriggerHandler) TriggerHeartbeat(w http.ResponseWriter, r *http.Req
 // TriggerAuthorize sends an Authorize message with a caller-chosen idTag.
 func (h *OCPPTriggerHandler) TriggerAuthorize(w http.ResponseWriter, r *http.Request) {
 	var req dto.TriggerAuthorizeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
 
 	if req.IdTag == "" {
 		writeError(w, http.StatusBadRequest, "MISSING_IDTAG", "idTag is required")
+		return
+	}
+	if !withinLimit(w, "idTag", req.IdTag, entities.MaxIdTagLength) {
 		return
 	}
 
@@ -103,13 +110,16 @@ func (h *OCPPTriggerHandler) TriggerAuthorize(w http.ResponseWriter, r *http.Req
 // caller-chosen idTag (and optional meterStart).
 func (h *OCPPTriggerHandler) TriggerStartTransaction(w http.ResponseWriter, r *http.Request) {
 	var req dto.TriggerStartTransactionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
 
 	if req.IdTag == "" {
 		writeError(w, http.StatusBadRequest, "MISSING_IDTAG", "idTag is required")
+		return
+	}
+	if !withinLimit(w, "idTag", req.IdTag, entities.MaxIdTagLength) {
 		return
 	}
 

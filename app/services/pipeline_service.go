@@ -142,7 +142,7 @@ func (s *PipelineService) perform(action entities.PipelineActionID) error {
 	case entities.ActionPlug:
 		return s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.PlugCable() }, "cabo plugado")
 	case entities.ActionUnplug:
-		return s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.UnplugCable() }, "cabo removido")
+		return s.connectorAction(action, s.station.Unplug, "cabo removido")
 	case entities.ActionSuspendEV:
 		return s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.SuspendEV() }, "recarga pausada pelo veículo")
 	case entities.ActionSuspendEVSE:
@@ -156,8 +156,11 @@ func (s *PipelineService) perform(action entities.PipelineActionID) error {
 			return point.SetFault(entities.ErrorEVCommunicationError, "falha injetada pelo cockpit", "")
 		}, "falha injetada no conector")
 	case entities.ActionStopLocal:
-		s.run.StopRequested = true
-		return s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.StopTransaction() }, "StopTransaction enviado pelo carregador")
+		err := s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.StopTransaction() }, "StopTransaction enviado pelo carregador")
+		if err == nil {
+			s.run.StopRequested = true
+		}
+		return err
 
 	case entities.ActionStartLocal:
 		return s.startLocal()
@@ -217,12 +220,12 @@ func (s *PipelineService) startLocal() error {
 		return err
 	}
 	s.station.TriggerStatusNotification(s.context.OCPPConnectorID)
+	// StartTransaction follows on its own once the Authorize is accepted.
 	s.station.SendAuthorize(s.context.OCPPConnectorID, pipelineLocalIdTag)
-	s.station.SendStartTransaction(s.context.OCPPConnectorID, pipelineLocalIdTag, point.MeterValue)
 
 	s.run.Variant = entities.ActionStartLocal
 	s.run.StartDispatched = true
-	s.run.Note = "START local disparado (Authorize + StartTransaction)"
+	s.run.Note = "START local disparado (Authorize; o StartTransaction segue o aceite)"
 	return nil
 }
 
@@ -256,7 +259,7 @@ func (s *PipelineService) startOnOccupiedEVSE() error {
 		return fmt.Errorf("connector %d not found", s.context.OCPPConnectorID)
 	}
 
-	if point.Status == entities.StatusAvailable || point.Status == entities.StatusPreparing {
+	if status := point.GetStatus(); status == entities.StatusAvailable || status == entities.StatusPreparing {
 		if err := s.startLocal(); err != nil {
 			return err
 		}
@@ -334,26 +337,28 @@ func (s *PipelineService) point() *entities.ChargerPoint {
 
 // snapshot reads the connector state the derivation reasons about.
 func (s *PipelineService) snapshot() chargerSnapshot {
-	point := s.point()
-	if point == nil {
+	live := s.point()
+	if live == nil {
 		return chargerSnapshot{}
 	}
+	point := live.Snapshot()
 
 	return chargerSnapshot{
 		Found:         true,
 		Status:        point.Status,
 		CablePlugged:  point.CablePlugged,
 		TransactionID: point.CurrentTransaction,
-		ErrorDetail:   chargerErrorDetail(point),
+		ErrorDetail:   chargerErrorDetail(&point),
 	}
 }
 
 // chargerView builds the connector summary shown beside the pipeline.
 func (s *PipelineService) chargerView(charger chargerSnapshot) *PipelineCharger {
-	point := s.point()
-	if point == nil || !charger.Found {
+	live := s.point()
+	if live == nil || !charger.Found {
 		return nil
 	}
+	point := live.Snapshot()
 
 	return &PipelineCharger{
 		ConnectorID:    point.ID,

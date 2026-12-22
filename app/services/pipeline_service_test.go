@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"EV-Client-Simulator/app/domain/abstracts"
 	"EV-Client-Simulator/app/domain/entities"
@@ -22,10 +23,10 @@ type mockPipelineCommandClient struct {
 	err  error
 }
 
-func (c *mockPipelineCommandClient) PostCommand(url, token string, payload interface{}) (*abstracts.OCPICommandResponse, error) {
-	c.lastURL = url
-	c.lastToken = token
-	c.lastPayload = payload
+func (c *mockPipelineCommandClient) Do(request abstracts.OCPIRequest) (*abstracts.OCPIResponse, error) {
+	c.lastURL = request.URL
+	c.lastToken = request.Token
+	c.lastPayload = request.Body
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -39,7 +40,7 @@ func (c *mockPipelineCommandClient) PostCommand(url, token string, payload inter
 	if body == nil {
 		body = []byte(`{"status_code":1000}`)
 	}
-	return &abstracts.OCPICommandResponse{StatusCode: status, Body: body}, nil
+	return &abstracts.OCPIResponse{StatusCode: status, Body: body}, nil
 }
 
 type pipelineTestEnv struct {
@@ -47,6 +48,8 @@ type pipelineTestEnv struct {
 	station  *ChargerStationService
 	events   *OCPIEventService
 	client   *mockPipelineCommandClient
+	// sent keeps the first OCPP messages the station queued.
+	sent chan entities.Message
 }
 
 // newPipelineTestEnv wires the orchestrator against real services, draining the
@@ -58,8 +61,13 @@ func newPipelineTestEnv(t *testing.T) *pipelineTestEnv {
 	station := entities.NewChargerStation("test-station")
 	messages := make(chan entities.Message, 64)
 	errorsChannel := make(chan error, 8)
+	sent := make(chan entities.Message, 64)
 	go func() {
-		for range messages {
+		for message := range messages {
+			select {
+			case sent <- message:
+			default:
+			}
 		}
 	}()
 
@@ -91,6 +99,22 @@ func newPipelineTestEnv(t *testing.T) *pipelineTestEnv {
 		station:  stationService,
 		events:   eventService,
 		client:   client,
+		sent:     sent,
+	}
+}
+
+// calls collects the calls queued until the station stays quiet.
+func (e *pipelineTestEnv) calls() []entities.Message {
+	var calls []entities.Message
+	for {
+		select {
+		case message := <-e.sent:
+			if message.Type == entities.MessageTypeCall {
+				calls = append(calls, message)
+			}
+		case <-time.After(200 * time.Millisecond):
+			return calls
+		}
 	}
 }
 
@@ -548,4 +572,42 @@ func findHop(t *testing.T, hops []entities.PipelineHop, id entities.PipelineHopI
 	}
 	t.Fatalf("hop %q not found in %+v", id, hops)
 	return entities.PipelineHop{}
+}
+
+// TestPipelineLocalStartSendsOneStartTransaction: a second StartTransaction is
+// refused by the connector, which then drops the charge into Finishing.
+func TestPipelineLocalStartSendsOneStartTransaction(t *testing.T) {
+	mockEnv := newPipelineTestEnv(t)
+	mockEnv.arm(t)
+
+	mockEnv.execute(t, entities.ActionStartLocal)
+
+	var authorize entities.Message
+	for _, call := range mockEnv.calls() {
+		switch call.Action {
+		case "Authorize":
+			authorize = call
+		case "StartTransaction":
+			t.Fatal("StartTransaction sent before the Authorize was answered")
+		}
+	}
+	if authorize.ID == "" {
+		t.Fatal("no Authorize sent")
+	}
+
+	mockEnv.station.ProcessResult(entities.Message{
+		Type:    entities.MessageTypeCallResult,
+		ID:      authorize.ID,
+		Payload: map[string]interface{}{"idTagInfo": map[string]interface{}{"status": "Accepted"}},
+	})
+
+	starts := 0
+	for _, call := range mockEnv.calls() {
+		if call.Action == "StartTransaction" {
+			starts++
+		}
+	}
+	if starts != 1 {
+		t.Errorf("StartTransaction sent %d times, expected 1", starts)
+	}
 }

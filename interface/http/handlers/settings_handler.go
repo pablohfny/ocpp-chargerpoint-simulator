@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"EV-Client-Simulator/app/domain/entities"
@@ -33,7 +32,7 @@ func (h *SettingsHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 // UpdateSettings validates and persists a full settings replacement.
 func (h *SettingsHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var settings entities.AppSettings
-	if err := json.NewDecoder(r.Body).Decode(&settings); err != nil {
+	if err := decodeJSON(r, &settings); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
