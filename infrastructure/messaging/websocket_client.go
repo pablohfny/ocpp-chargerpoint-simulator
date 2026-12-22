@@ -147,59 +147,75 @@ func (client *WebSocketClient) Listen(messagesChannel chan entities.Message) {
 	}
 }
 
-func (client *WebSocketClient) reconnect(messagesChannel chan entities.Message) {
-	maxRetries := 10
-	initialBackoff := 500 * time.Millisecond
-	maxBackoff := 30 * time.Second
-	backoff := initialBackoff
-	retries := 0
+// Reconnect backoff bounds; variables so tests can shrink them.
+var (
+	reconnectInitialBackoff = 500 * time.Millisecond
+	reconnectMaxBackoff     = 30 * time.Second
+)
 
-	for retries < maxRetries {
+// nextReconnectBackoff grows the wait by 1.5x, capped at maxBackoff.
+func nextReconnectBackoff(current time.Duration, maxBackoff time.Duration) time.Duration {
+	next := time.Duration(float64(current) * 1.5)
+	if next > maxBackoff {
+		return maxBackoff
+	}
+	return next
+}
+
+// reconnect retries until the server is back or the client is disconnected.
+// It never gives up on its own: a simulator that stops retrying stays offline
+// for good after a server redeploy (dev `virtual`, 02/12/2026).
+func (client *WebSocketClient) reconnect(messagesChannel chan entities.Message) {
+	client.mu.Lock()
+	stop := client.stopReconnect
+	client.mu.Unlock()
+
+	backoff := reconnectInitialBackoff
+
+	for attempt := 1; ; attempt++ {
 		select {
-		case <-client.stopReconnect:
+		case <-stop:
 			return
 		default:
-			fmt.Printf("Client %s: Attempting to reconnect (retry %d/%d)...\n", client.Id, retries+1, maxRetries)
-
-			schemes := []string{"wss", "ws"}
-			for _, scheme := range schemes {
-				u := url.URL{Scheme: scheme, Host: client.serverAddr, Path: client.Id}
-				fmt.Printf("Client %s: Reconnecting to %s\n", client.Id, u.String())
-
-				dialer := &websocket.Dialer{
-					HandshakeTimeout: 10 * time.Second,
-				}
-
-				conn, _, err := dialer.Dial(u.String(), nil)
-
-				if err == nil {
-					fmt.Printf("Client %s: Successfully reconnected using %s\n", client.Id, scheme)
-
-					client.mu.Lock()
-					client.conn = conn
-					client.isConnected = true
-					client.mu.Unlock()
-
-					// Resume listening
-					go client.Listen(messagesChannel)
-					return
-				}
-
-				fmt.Printf("Client %s: Reconnection attempt failed for %s: %v\n", client.Id, u.String(), err)
-			}
-
-			retries++
-			time.Sleep(backoff)
-
-			// Exponential backoff with jitter
-			backoff = time.Duration(float64(backoff) * 1.5)
-			if backoff > maxBackoff {
-				backoff = maxBackoff
-			}
 		}
+
+		fmt.Printf("Client %s: Attempting to reconnect (attempt %d)...\n", client.Id, attempt)
+		if client.tryReconnect(messagesChannel) {
+			return
+		}
+
+		select {
+		case <-stop:
+			return
+		case <-time.After(backoff):
+		}
+		backoff = nextReconnectBackoff(backoff, reconnectMaxBackoff)
+	}
+}
+
+// tryReconnect dials once per scheme and resumes listening on success.
+func (client *WebSocketClient) tryReconnect(messagesChannel chan entities.Message) bool {
+	for _, scheme := range []string{"wss", "ws"} {
+		u := url.URL{Scheme: scheme, Host: client.serverAddr, Path: client.Id}
+		dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+
+		conn, _, err := dialer.Dial(u.String(), nil)
+		if err != nil {
+			fmt.Printf("Client %s: Reconnection attempt failed for %s: %v\n", client.Id, u.String(), err)
+			continue
+		}
+
+		fmt.Printf("Client %s: Successfully reconnected using %s\n", client.Id, scheme)
+		client.mu.Lock()
+		client.conn = conn
+		client.isConnected = true
+		client.mu.Unlock()
+
+		go client.Listen(messagesChannel)
+		return true
 	}
 
-	fmt.Printf("Client %s: Failed to reconnect after %d attempts\n", client.Id, maxRetries)
+	return false
 }
 
 func (client *WebSocketClient) Send(message entities.Message, expectResult bool) error {
