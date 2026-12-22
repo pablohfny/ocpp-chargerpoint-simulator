@@ -45,7 +45,8 @@ export function createConnectorActions(chargerId) {
     const is = (...statuses) => statuses.includes(connector.status);
     const current = () => statusLabel(connector.status).toLowerCase();
 
-    const carMayReturn = () => is('SuspendedEV') && connector.currentTransaction;
+    // The cable can read as plugged while the car is gone: the connector may keep it locked.
+    const carMayReturn = () => connector.evDisconnected && is('SuspendedEV');
     const plug = act('Plugar cabo', () => (connector.cablePlugged && !carMayReturn() ? 'O cabo já está plugado' : ''), () => post(url('plug')));
     const unplug = act('Desplugar', () => (connector.cablePlugged ? '' : 'Não há cabo plugado'), () => post(url('unplug')));
     const preparing = act('Só preparar', () => (is('Available', 'Reserved') ? '' : `Só a partir de disponível ou reservado (agora: ${current()})`), () => post(url('preparing')));
@@ -69,7 +70,7 @@ export function createConnectorActions(chargerId) {
     const suspendEV = act('Suspender pelo veículo', () => (is('Charging', 'SuspendedEVSE') ? '' : 'Só durante uma recarga'), () => post(url('suspend-ev')));
     const suspendEVSE = act('Suspender pelo carregador', () => (is('Charging', 'SuspendedEV') ? '' : 'Só durante uma recarga'), () => post(url('suspend-evse')));
     const resume = act('Retomar', () => (is('SuspendedEV', 'SuspendedEVSE') ? '' : 'A recarga não está pausada') ||
-        (connector.currentTransaction && !connector.cablePlugged ? 'O veículo saiu: plugue o cabo para retomar' : ''), () => post(url('resume')));
+        (connector.evDisconnected ? 'O veículo saiu: plugue o cabo para retomar' : ''), () => post(url('resume')));
 
     const fault = act('Injetar falha', () => (is('Faulted') ? 'O conector já está com falha' : ''), () => post(url('fault'), {
         errorCode: errorCode.value,
