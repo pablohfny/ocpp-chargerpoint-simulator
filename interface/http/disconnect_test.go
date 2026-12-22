@@ -2,6 +2,7 @@ package http
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -110,5 +111,27 @@ func TestUnplugWithTheCableLockedStaysFinishing(t *testing.T) {
 	env.expect(t, "POST", connector1+"/unplug", "", 200)
 	if snapshot := point.Snapshot(); snapshot.Status != entities.StatusAvailable || snapshot.CablePlugged {
 		t.Errorf("after release: %s, plugged %v", snapshot.Status, snapshot.CablePlugged)
+	}
+}
+
+// With both keys off the cable stays in, so only the view can tell that the car
+// is gone.
+func TestViewSaysTheCarIsGoneWhileTheCableIsLocked(t *testing.T) {
+	env, _ := chargingEnv(t)
+	setKey(t, env, "StopTransactionOnEVSideDisconnect", "false")
+	setKey(t, env, "UnlockConnectorOnEVSideDisconnect", "false")
+	view := func() string { return env.expect(t, "GET", "/api/v2/chargers/CP1", "", 200) }
+	if !strings.Contains(view(), `"evDisconnected":false`) {
+		t.Errorf("while charging: %s", view())
+	}
+
+	env.expect(t, "POST", connector1+"/unplug", "", 200)
+
+	if content := view(); !strings.Contains(content, `"evDisconnected":true`) || !strings.Contains(content, `"cablePlugged":true`) {
+		t.Errorf("after unplug: %s", content)
+	}
+	env.expect(t, "POST", connector1+"/plug", "", 200)
+	if !strings.Contains(view(), `"evDisconnected":false`) {
+		t.Errorf("after replug: %s", view())
 	}
 }

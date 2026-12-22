@@ -750,6 +750,12 @@ func (point *ChargerPoint) Unplug(stop, unlock bool) error {
 	return nil
 }
 
+// EVDisconnected reports that the car left in the middle of a transaction.
+func (point *ChargerPoint) EVDisconnected() bool {
+	defer point.lock()()
+	return point.evGone
+}
+
 // Locked reports a cable the connector has not let go of.
 func (point *ChargerPoint) Locked() bool {
 	defer point.lock()()

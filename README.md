@@ -172,7 +172,8 @@ with reason `EVDisconnected`; when `false` the connector waits in `SuspendedEV`
 and `plug` resumes the charge. `UnlockConnectorOnEVSideDisconnect` (default
 `true`) releases the cable; when `false` it stays plugged, the connector stays
 `Finishing`, and a second `unplug` frees it. `clear-fault` during a transaction
-returns to the status the fault interrupted.
+returns to the status the fault interrupted. A connector's `evDisconnected` is
+true while the car is gone, even with the cable still locked in.
 
 ### How a charge evolves
 

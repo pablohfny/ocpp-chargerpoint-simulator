@@ -48,22 +48,25 @@ type Charger struct {
 
 // ConnectorView is one connector as the fleet API shows it.
 type ConnectorView struct {
-	ID                 int                      `json:"id"`
-	Status             string                   `json:"status"`
-	ErrorCode          string                   `json:"errorCode"`
-	ErrorInfo          string                   `json:"errorInfo,omitempty"`
-	VendorErrorCode    string                   `json:"vendorErrorCode,omitempty"`
-	CurrentTransaction int                      `json:"currentTransaction"`
-	CurrentIdTag       string                   `json:"currentIdTag,omitempty"`
-	MeterValue         float64                  `json:"meterValue"`
-	Soc                int16                    `json:"soc"`
-	BatteryPercent     int                      `json:"batteryPercent"`
-	ReservationID      int                      `json:"reservationId,omitempty"`
-	ReservationIdTag   string                   `json:"reservationIdTag,omitempty"`
-	ReservationExpiry  *time.Time               `json:"reservationExpiry,omitempty"`
-	CablePlugged       bool                     `json:"cablePlugged"`
-	MeterQueueSize     int                      `json:"meterQueueSize"`
-	Charging           entities.ChargingProfile `json:"charging"`
+	ID                 int        `json:"id"`
+	Status             string     `json:"status"`
+	ErrorCode          string     `json:"errorCode"`
+	ErrorInfo          string     `json:"errorInfo,omitempty"`
+	VendorErrorCode    string     `json:"vendorErrorCode,omitempty"`
+	CurrentTransaction int        `json:"currentTransaction"`
+	CurrentIdTag       string     `json:"currentIdTag,omitempty"`
+	MeterValue         float64    `json:"meterValue"`
+	Soc                int16      `json:"soc"`
+	BatteryPercent     int        `json:"batteryPercent"`
+	ReservationID      int        `json:"reservationId,omitempty"`
+	ReservationIdTag   string     `json:"reservationIdTag,omitempty"`
+	ReservationExpiry  *time.Time `json:"reservationExpiry,omitempty"`
+	CablePlugged       bool       `json:"cablePlugged"`
+	// EVDisconnected is true when the car left mid transaction, even if the
+	// connector still holds the cable.
+	EVDisconnected bool                     `json:"evDisconnected"`
+	MeterQueueSize int                      `json:"meterQueueSize"`
+	Charging       entities.ChargingProfile `json:"charging"`
 }
 
 // ConnectionView is the state of the OCPP link.
@@ -257,6 +260,7 @@ func (c *Charger) View() View {
 			ReservationID:      point.ReservationID,
 			ReservationIdTag:   point.ReservationIdTag,
 			CablePlugged:       point.CablePlugged,
+			EVDisconnected:     point.EVDisconnected(),
 			MeterQueueSize:     len(point.MeterQueue),
 			Charging:           profile,
 		}
