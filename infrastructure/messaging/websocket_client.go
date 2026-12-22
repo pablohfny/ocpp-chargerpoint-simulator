@@ -28,7 +28,7 @@ const (
 	DefaultPingInterval = 30 * time.Second
 
 	writeTimeout  = 10 * time.Second
-	maxFrameBytes = 1 << 20
+	maxFrameBytes = 64 << 10
 	maxQueuedCall = 1000
 	// stableSession is how long a connection must last to reset the backoff.
 	stableSession = 10 * time.Second
@@ -54,6 +54,8 @@ type State struct {
 	LastError string `json:"lastError,omitempty"`
 	// Attempts counts dials since the last established connection.
 	Attempts int `json:"reconnectAttempts"`
+	// Category classifies LastError for callers who must not see it.
+	Category string `json:"-"`
 }
 
 // Hooks are the callbacks into the charger. They must not call Disconnect.
@@ -353,6 +355,8 @@ func (client *Client) write(message entities.Message) error {
 
 // describe names a message without its payload, which may hold idTags or keys.
 func describe(message entities.Message) string {
+	message.Action = entities.Truncate(message.Action, entities.MaxEnumLength)
+	message.ErrorCode = entities.Truncate(message.ErrorCode, entities.MaxEnumLength)
 	switch message.Type {
 	case entities.MessageTypeCall:
 		return fmt.Sprintf("CALL %q %q", message.Action, message.ID)
@@ -386,7 +390,8 @@ func (client *Client) run(ctx context.Context, stopped, wake chan struct{}, firs
 	}
 
 	for attempt := 1; ctx.Err() == nil; attempt++ {
-		client.setState(ctx, State{Status: StatusConnecting, Attempts: attempt, LastError: client.State().LastError})
+		previous := client.State()
+		client.setState(ctx, State{Status: StatusConnecting, Attempts: attempt, LastError: previous.LastError, Category: previous.Category})
 
 		conn, err := client.dial(ctx)
 		if err != nil {
@@ -394,7 +399,7 @@ func (client *Client) run(ctx context.Context, stopped, wake chan struct{}, firs
 				return
 			}
 			fmt.Printf("Charger %s: connection attempt %d failed: %v\n", client.options.ChargerID, attempt, err)
-			client.setState(ctx, State{Status: StatusDisconnected, Attempts: attempt, LastError: err.Error()})
+			client.setState(ctx, State{Status: StatusDisconnected, Attempts: attempt, LastError: err.Error(), Category: Category(err)})
 			report(err)
 		} else {
 			fmt.Printf("Charger %s: connected\n", client.options.ChargerID)
@@ -404,7 +409,7 @@ func (client *Client) run(ctx context.Context, stopped, wake chan struct{}, firs
 				return
 			}
 			fmt.Printf("Charger %s: connection lost: %v\n", client.options.ChargerID, err)
-			client.setState(ctx, State{Status: StatusDisconnected, LastError: err.Error()})
+			client.setState(ctx, State{Status: StatusDisconnected, LastError: err.Error(), Category: Category(err)})
 			if time.Since(started) >= stableSession {
 				backoff, attempt = client.options.InitialBackoff, 0
 			}
@@ -457,17 +462,19 @@ func (client *Client) dial(ctx context.Context) (*websocket.Conn, error) {
 	if err != nil {
 		// The error is rebuilt so no URL or header can leak into logs.
 		if response != nil {
-			return nil, fmt.Errorf("handshake failed with HTTP status %d", response.StatusCode)
+			return nil, &categorized{statusCategory(response.StatusCode),
+				fmt.Errorf("handshake failed with HTTP status %d", response.StatusCode)}
 		}
 		message := err.Error()
 		if endpoint.RawQuery != "" {
 			message = strings.ReplaceAll(message, endpoint.RawQuery, "REDACTED")
 		}
-		return nil, errors.New(message)
+		return nil, &categorized{Category(err), errors.New(message)}
 	}
 	if selected := conn.Subprotocol(); selected != "" && selected != Subprotocol {
 		_ = conn.Close()
-		return nil, fmt.Errorf("server selected subprotocol %q instead of %s", selected, Subprotocol)
+		return nil, &categorized{CategoryProtocol,
+			fmt.Errorf("server selected subprotocol %q instead of %s", entities.Truncate(selected, entities.MaxEnumLength), Subprotocol)}
 	}
 	return conn, nil
 }

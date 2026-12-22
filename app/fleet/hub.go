@@ -16,6 +16,7 @@ const (
 
 const (
 	hubRingSize         = 2000
+	hubRingBytes        = 8 << 20
 	hubSubscriberBuffer = 256
 
 	// MaxSubscribers caps the event streams of the whole process.
@@ -39,6 +40,7 @@ type Event struct {
 type Hub struct {
 	mu          sync.Mutex
 	ring        []Event
+	ringBytes   int
 	lastID      int64
 	subscribers map[*subscriber]struct{}
 }
@@ -65,10 +67,13 @@ func (h *Hub) Publish(eventType, chargerID string, data any) {
 
 	h.lastID++
 	event := Event{ID: h.lastID, Type: eventType, ChargerID: chargerID, Data: encoded}
-	if len(h.ring) >= hubRingSize {
+	h.ring = append(h.ring, event)
+	h.ringBytes += len(event.Data)
+	for len(h.ring) > 1 && (len(h.ring) > hubRingSize || h.ringBytes > hubRingBytes) {
+		h.ringBytes -= len(h.ring[0].Data)
+		h.ring[0] = Event{}
 		h.ring = h.ring[1:]
 	}
-	h.ring = append(h.ring, event)
 
 	for sub := range h.subscribers {
 		if sub.chargerID != "" && sub.chargerID != chargerID {
@@ -107,7 +112,10 @@ func (h *Hub) Subscribe(chargerID string, lastEventID int64, resume bool) ([]Eve
 			lastEventID = 0
 		}
 		for _, event := range h.ring {
-			if event.ID > lastEventID && (chargerID == "" || chargerID == event.ChargerID) {
+			// A stream of one charger exists only while it does, so an older
+			// deletion of the same id is not its business.
+			scopedOut := chargerID != "" && (chargerID != event.ChargerID || event.Type == EventChargerDeleted)
+			if event.ID > lastEventID && !scopedOut {
 				replay = append(replay, event)
 			}
 		}
@@ -125,4 +133,30 @@ func (h *Hub) Subscribe(chargerID string, lastEventID int64, resume bool) ([]Eve
 		}
 	}
 	return replay, sub.events, cancel, nil
+}
+
+// Purge forgets everything about a deleted charger, whose id may be taken by
+// someone else: its buffered events go and its streams end. The deletion
+// notice stays for those who follow the whole fleet.
+func (h *Hub) Purge(chargerID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	kept := make([]Event, 0, len(h.ring))
+	h.ringBytes = 0
+	for _, event := range h.ring {
+		if event.ChargerID == chargerID && event.Type != EventChargerDeleted {
+			continue
+		}
+		kept = append(kept, event)
+		h.ringBytes += len(event.Data)
+	}
+	h.ring = kept
+
+	for sub := range h.subscribers {
+		if sub.chargerID == chargerID {
+			delete(h.subscribers, sub)
+			close(sub.events)
+		}
+	}
 }

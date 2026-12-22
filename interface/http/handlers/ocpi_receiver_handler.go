@@ -13,7 +13,7 @@ import (
 )
 
 // maxReceiverBodyBytes bounds an inbound OCPI push body.
-const maxReceiverBodyBytes = 8 * 1024 * 1024
+const maxReceiverBodyBytes = 1 << 20
 
 // OCPIReceiverHandler serves the endpoints our platform pushes data to. These
 // routes are NOT behind basic auth: they are authenticated with the partner's
@@ -68,7 +68,11 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 	// Nothing an unauthenticated caller sends is stored.
 	var body json.RawMessage
 	if authorized {
-		body = readBody(r)
+		var fits bool
+		if body, fits = readBody(r); !fits {
+			writeOCPI(w, http.StatusRequestEntityTooLarge, nil, entities.OCPIStatusInvalidParameters, "Body is larger than 1 MiB")
+			return
+		}
 	}
 
 	event := entities.OCPIEvent{
@@ -104,21 +108,25 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 	writeOCPI(w, http.StatusOK, nil, entities.OCPIStatusSuccess, "Success")
 }
 
-// readBody reads and normalizes the request body into valid JSON, or nil.
-func readBody(r *http.Request) json.RawMessage {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxReceiverBodyBytes))
+// readBody reads and normalizes the request body into valid JSON, or nil. It
+// reports whether the body was within the limit.
+func readBody(r *http.Request) (json.RawMessage, bool) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxReceiverBodyBytes+1))
+	if len(raw) > maxReceiverBodyBytes {
+		return nil, false
+	}
 	if err != nil || len(raw) == 0 {
-		return nil
+		return nil, true
 	}
 	if json.Valid(raw) {
-		return raw
+		return raw, true
 	}
-	// Keep unparseable payloads visible in the feed as a JSON string.
-	encoded, err := json.Marshal(string(raw))
+	// Keep the start of an unparseable payload visible as a JSON string.
+	encoded, err := json.Marshal(entities.Truncate(string(raw), entities.MaxLoggedFrameBytes))
 	if err != nil {
-		return nil
+		return nil, true
 	}
-	return encoded
+	return encoded, true
 }
 
 // writeOCPI writes an OCPI response envelope.

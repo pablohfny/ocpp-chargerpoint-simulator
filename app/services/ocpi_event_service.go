@@ -11,6 +11,12 @@ import (
 // OCPIEventBufferSize is the number of events retained per partner.
 const OCPIEventBufferSize = 500
 
+// ocpiEventBufferBytes is the budget of one partner's buffered bodies.
+const ocpiEventBufferBytes = 8 << 20
+
+// maxEventPathBytes bounds what an unauthenticated caller gets stored.
+const maxEventPathBytes = 512
+
 // ocpiEventLoadCap bounds how many lines are replayed from the JSONL log on
 // boot before they are split per partner and trimmed to OCPIEventBufferSize.
 const ocpiEventLoadCap = 5000
@@ -62,6 +68,7 @@ func (s *OCPIEventService) Load() error {
 func (s *OCPIEventService) Record(event entities.OCPIEvent) entities.OCPIEvent {
 	s.mu.Lock()
 
+	event.Path = entities.Truncate(event.Path, maxEventPathBytes)
 	event.ID = s.nextID
 	s.nextID++
 	if event.Timestamp.IsZero() {
@@ -187,8 +194,14 @@ func findCommandSent(history []entities.OCPIEvent, tokenUID string) *entities.OC
 // appendCapped appends an event, dropping the oldest once the cap is reached.
 func appendCapped(buffer []entities.OCPIEvent, event entities.OCPIEvent) []entities.OCPIEvent {
 	buffer = append(buffer, event)
-	if len(buffer) > OCPIEventBufferSize {
-		buffer = buffer[len(buffer)-OCPIEventBufferSize:]
+	total := 0
+	for _, stored := range buffer {
+		total += len(stored.Body) + len(stored.ResponseBody)
+	}
+	for len(buffer) > 1 && (len(buffer) > OCPIEventBufferSize || total > ocpiEventBufferBytes) {
+		total -= len(buffer[0].Body) + len(buffer[0].ResponseBody)
+		buffer[0] = entities.OCPIEvent{}
+		buffer = buffer[1:]
 	}
 	return buffer
 }

@@ -411,3 +411,22 @@ func TestSuspendDropsAndComesBack(t *testing.T) {
 	client.Connect()
 	csms.accept(t)
 }
+
+func TestOversizedFrameDropsTheLink(t *testing.T) {
+	csms := newFakeCSMS(t)
+	received := make(chan struct{}, 1)
+	client := newTestClient(t, csms, func(o *Options) {
+		o.Hooks.Receive = func(context.Context, entities.Message, []byte) { received <- struct{}{} }
+	})
+	<-client.Connect()
+	conn := csms.accept(t)
+
+	conn.WriteMessage(websocket.TextMessage, []byte(`[2,"a","DataTransfer",{"data":"`+strings.Repeat("a", 100<<10)+`"}]`))
+
+	csms.accept(t) // reconnected
+	select {
+	case <-received:
+		t.Error("the oversized frame was delivered")
+	default:
+	}
+}

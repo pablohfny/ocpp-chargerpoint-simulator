@@ -2,10 +2,12 @@ package http
 
 import (
 	"net/http"
+	"time"
 
 	"EV-Client-Simulator/app/domain/entities"
 	"EV-Client-Simulator/app/services"
 	"EV-Client-Simulator/interface/http/handlers"
+	"EV-Client-Simulator/interface/http/middleware"
 
 	"github.com/go-chi/chi/v5"
 )
@@ -21,8 +23,8 @@ type OCPIDependencies struct {
 	Settings *services.AppSettingsService
 	// BasicAuth wraps the control API. Nil means no authentication.
 	BasicAuth func(http.Handler) http.Handler
-	// Limiter throttles wrong receiver tokens. Nil disables it.
-	Limiter handlers.AttemptLimiter
+	// TrustProxy makes the receiver rate limit read X-Forwarded-For.
+	TrustProxy bool
 }
 
 // RegisterOCPIRoutes registers the partner control API and the partner
@@ -32,12 +34,14 @@ type OCPIDependencies struct {
 // routes under /ocpi/p are deliberately exempt: our platform calls them with
 // the partner's OCPI `Token` credential instead.
 func RegisterOCPIRoutes(router *chi.Mux, deps OCPIDependencies) {
+	// The platform facing routes count their failures on their own.
+	limiter := middleware.NewFailureLimiter(10, time.Minute, deps.TrustProxy)
 	partnerHandler := handlers.NewOCPIPartnerHandler(deps.Partners, deps.Events, deps.Commands, deps.Settings)
-	receiverHandler := handlers.NewOCPIReceiverHandler(deps.Partners, deps.Events, deps.Limiter)
+	receiverHandler := handlers.NewOCPIReceiverHandler(deps.Partners, deps.Events, limiter)
 
 	var handshakeHandler *handlers.OCPIHandshakeHandler
 	if deps.Handshake != nil {
-		handshakeHandler = handlers.NewOCPIHandshakeHandler(deps.Handshake, deps.Partners, deps.Events, deps.Limiter)
+		handshakeHandler = handlers.NewOCPIHandshakeHandler(deps.Handshake, deps.Partners, deps.Events, limiter)
 	}
 
 	router.Route("/ocpi/api", func(r chi.Router) {

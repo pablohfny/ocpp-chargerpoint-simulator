@@ -20,6 +20,7 @@ type ChargerStationService struct {
 	configService     *ConfigurationService
 	simulationService *SimulationService
 	bootStatus        string
+	resetPending      bool
 	done              chan struct{}
 	closeOnce         sync.Once
 }
@@ -152,8 +153,10 @@ func (service *ChargerStationService) ProcessResult(result entities.Message) {
 
 	switch call.Action {
 	case "BootNotification":
-		status, _ := result.Payload["status"].(string)
-		service.setBootStatus(status)
+		switch status, _ := result.Payload["status"].(string); status {
+		case "Accepted", "Pending", "Rejected":
+			service.setBootStatus(status)
+		}
 	case "Authorize":
 		service.processAuthorizeResult(call, result)
 	case "StartTransaction":
@@ -221,8 +224,8 @@ func (service *ChargerStationService) intField(call entities.Message, name strin
 	return int(value), true
 }
 
-// stringField reads a required string, like intField.
-func (service *ChargerStationService) stringField(call entities.Message, name string) (string, bool) {
+// stringField reads a required string of at most limit characters, like intField.
+func (service *ChargerStationService) stringField(call entities.Message, name string, limit int) (string, bool) {
 	raw, present := call.Payload[name]
 	if !present {
 		service.sendCallError(call.ID, "ProtocolError", name+" is required")
@@ -233,11 +236,15 @@ func (service *ChargerStationService) stringField(call entities.Message, name st
 		service.sendCallError(call.ID, "TypeConstraintViolation", name+" must be a string")
 		return "", false
 	}
+	if entities.TooLong(value, limit) {
+		service.sendCallError(call.ID, "PropertyConstraintViolation", fmt.Sprintf("%s is limited to %d characters", name, limit))
+		return "", false
+	}
 	return value, true
 }
 
 func (service *ChargerStationService) processStartRemoteTransactionCall(message entities.Message) {
-	idTag, ok := service.stringField(message, "idTag")
+	idTag, ok := service.stringField(message, "idTag", entities.MaxIdTagLength)
 	if !ok {
 		return
 	}
@@ -668,6 +675,10 @@ func (service *ChargerStationService) processGetConfigurationCall(message entiti
 				service.sendCallError(message.ID, "TypeConstraintViolation", "key must hold strings")
 				return
 			}
+			if entities.TooLong(value, entities.MaxConfigKeyLength) || len(keys) >= 100 {
+				service.sendCallError(message.ID, "PropertyConstraintViolation", "key holds at most 100 keys of 50 characters")
+				return
+			}
 			keys = append(keys, value)
 		}
 	}
@@ -678,11 +689,11 @@ func (service *ChargerStationService) processGetConfigurationCall(message entiti
 
 // processChangeConfigurationCall handles ChangeConfiguration requests
 func (service *ChargerStationService) processChangeConfigurationCall(message entities.Message) {
-	key, ok := service.stringField(message, "key")
+	key, ok := service.stringField(message, "key", entities.MaxConfigKeyLength)
 	if !ok {
 		return
 	}
-	value, ok := service.stringField(message, "value")
+	value, ok := service.stringField(message, "value", entities.MaxConfigValueLength)
 	if !ok {
 		return
 	}
@@ -693,7 +704,7 @@ func (service *ChargerStationService) processChangeConfigurationCall(message ent
 
 // processResetCall handles Reset requests
 func (service *ChargerStationService) processResetCall(message entities.Message) {
-	rawType, ok := service.stringField(message, "type")
+	rawType, ok := service.stringField(message, "type", entities.MaxEnumLength)
 	if !ok {
 		return
 	}
@@ -703,32 +714,49 @@ func (service *ChargerStationService) processResetCall(message entities.Message)
 		return
 	}
 
-	// Check if any transactions are active for soft reset
-	if resetType == entities.ResetTypeSoft && len(service.station.GetActiveTransactions()) > 0 {
-		// Wait for transactions to complete before resetting
-		go func() {
-			if !service.sleep(30 * time.Second) {
-				return
-			}
-			service.station.Reset(resetType)
-			service.NotifyBoot()
-			service.NotifyStatuses()
-		}()
-		service.sendMessage(factories.CreateResetResult(message.ID, entities.ResetStatusAccepted))
+	// One reset waits at a time, so a stream of them cannot pile up.
+	if !service.claimReset() {
+		service.sendMessage(factories.CreateResetResult(message.ID, entities.ResetStatusRejected))
 		return
 	}
 
-	service.station.Reset(resetType)
+	// A soft reset waits for transactions to complete.
+	wait, deferred := time.Second, false
+	if resetType == entities.ResetTypeSoft && len(service.station.GetActiveTransactions()) > 0 {
+		wait, deferred = 30*time.Second, true
+	} else {
+		service.station.Reset(resetType)
+	}
 	service.sendMessage(factories.CreateResetResult(message.ID, entities.ResetStatusAccepted))
 
 	// After reset, send boot notification and status
 	go func() {
-		if !service.sleep(1 * time.Second) {
+		if !service.sleep(wait) {
 			return
 		}
+		if deferred {
+			service.station.Reset(resetType)
+		}
+		service.releaseReset()
 		service.NotifyBoot()
 		service.NotifyStatuses()
 	}()
+}
+
+func (service *ChargerStationService) claimReset() bool {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if service.resetPending {
+		return false
+	}
+	service.resetPending = true
+	return true
+}
+
+func (service *ChargerStationService) releaseReset() {
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	service.resetPending = false
 }
 
 // processUnlockConnectorCall handles UnlockConnector requests
@@ -756,8 +784,14 @@ func (service *ChargerStationService) processUnlockConnectorCall(message entitie
 
 // processDataTransferCall handles DataTransfer requests
 func (service *ChargerStationService) processDataTransferCall(message entities.Message) {
-	if _, ok := service.stringField(message, "vendorId"); !ok {
+	if _, ok := service.stringField(message, "vendorId", entities.MaxVendorIdLength); !ok {
 		return
+	}
+
+	if _, present := message.Payload["messageId"]; present {
+		if _, ok := service.stringField(message, "messageId", entities.MaxMessageIdLength); !ok {
+			return
+		}
 	}
 
 	// Accept all vendor-specific data transfers
@@ -772,7 +806,7 @@ func (service *ChargerStationService) processClearCacheCall(message entities.Mes
 
 // processTriggerMessageCall handles TriggerMessage requests
 func (service *ChargerStationService) processTriggerMessageCall(message entities.Message) {
-	requested, ok := service.stringField(message, "requestedMessage")
+	requested, ok := service.stringField(message, "requestedMessage", entities.MaxEnumLength)
 	if !ok {
 		return
 	}
@@ -830,11 +864,11 @@ func (service *ChargerStationService) processReserveNowCall(message entities.Mes
 	if !ok {
 		return
 	}
-	expiryDateStr, ok := service.stringField(message, "expiryDate")
+	expiryDateStr, ok := service.stringField(message, "expiryDate", entities.MaxEnumLength)
 	if !ok {
 		return
 	}
-	idTag, ok := service.stringField(message, "idTag")
+	idTag, ok := service.stringField(message, "idTag", entities.MaxIdTagLength)
 	if !ok {
 		return
 	}

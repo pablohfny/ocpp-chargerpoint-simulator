@@ -112,6 +112,7 @@ func newAPIEnv(t *testing.T, csms *autoCSMS, store string, fleetMode bool, maxCh
 		MaxChargers:   maxChargers,
 		Store:         persistence.NewFleetStore(store),
 		WatchInterval: 20 * time.Millisecond,
+		GenericErrors: fleetMode,
 	})
 	if err := chargers.Start(); err != nil {
 		t.Fatalf("start: %v", err)

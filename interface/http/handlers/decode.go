@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+
+	"EV-Client-Simulator/app/domain/entities"
 )
 
 type strictKey struct{}
@@ -57,4 +60,13 @@ func writeBodyError(w http.ResponseWriter, err error) {
 		return
 	}
 	writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
+}
+
+// withinLimit answers 400 when a value is over its OCPP field length.
+func withinLimit(w http.ResponseWriter, name, value string, limit int) bool {
+	if !entities.TooLong(value, limit) {
+		return true
+	}
+	writeError(w, http.StatusBadRequest, "INVALID_REQUEST", fmt.Sprintf("%s is limited to %d characters", name, limit))
+	return false
 }

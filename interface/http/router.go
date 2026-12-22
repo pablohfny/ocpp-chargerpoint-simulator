@@ -180,9 +180,14 @@ func triggerRoutes(r chi.Router, with chargerRoute) {
 
 func registerV1(r chi.Router, deps RouteDependencies) {
 	with := resolveWith(func(*http.Request) (*fleet.Charger, error) { return deps.Fleet.Default() })
+	// The CSMS address is internal to whoever hosts the fleet mode.
+	serverAddr := deps.ServerAddr
+	if deps.FleetMode {
+		serverAddr = ""
+	}
 	status := func(method func(*handlers.StatusHandler) http.HandlerFunc) http.HandlerFunc {
 		return with(func(c *fleet.Charger) http.HandlerFunc {
-			return method(handlers.NewStatusHandler(c.Service(), deps.Settings, c.ID(), deps.ServerAddr, c.Connected))
+			return method(handlers.NewStatusHandler(c.Service(), deps.Settings, c.ID(), serverAddr, c.Connected))
 		})
 	}
 	station := func(method func(*handlers.ActionHandler) http.HandlerFunc) http.HandlerFunc {

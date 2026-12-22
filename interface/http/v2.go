@@ -276,6 +276,10 @@ func registerCharger(r chi.Router, deps RouteDependencies, with chargerRoute) {
 			if !decodeStrict(w, req, &body) {
 				return
 			}
+			if entities.TooLong(body.Key, entities.MaxConfigKeyLength) || entities.TooLong(body.Value, entities.MaxConfigValueLength) {
+				middleware.WriteError(w, http.StatusBadRequest, "INVALID_REQUEST", "key is limited to 50 characters and value to 500")
+				return
+			}
 			switch c.Service().GetConfigService().ChangeConfiguration(body.Key, body.Value) {
 			case entities.ConfigurationStatusAccepted:
 				handlers.NewConfigHandler(c.Service().GetConfigService()).GetAllConfig(w, req)

@@ -68,8 +68,15 @@ func TestFailuresAreRateLimitedPerAddress(t *testing.T) {
 		})
 	}
 
-	if actual := serve(handler, http.MethodGet, basic("admin", "a-long-password")); actual != http.StatusTooManyRequests {
-		t.Errorf("status = %d, expected 429", actual)
+	if actual := serve(handler, http.MethodGet, basic("admin", "guess")); actual != http.StatusTooManyRequests {
+		t.Errorf("the next failure = %d, expected 429", actual)
+	}
+	// A valid credential is never throttled: others share the address.
+	if actual := serve(handler, http.MethodGet, basic("admin", "a-long-password")); actual != http.StatusOK {
+		t.Errorf("valid password = %d, expected 200", actual)
+	}
+	if actual := serve(handler, http.MethodGet, header("Authorization", "Bearer "+testToken)); actual != http.StatusOK {
+		t.Errorf("valid token = %d, expected 200", actual)
 	}
 	other := serve(handler, http.MethodGet, func(r *http.Request) {
 		r.RemoteAddr = "198.51.100.7:1000"

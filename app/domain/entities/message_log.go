@@ -1,6 +1,7 @@
 package entities
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -33,6 +34,23 @@ type MessageLogEntry struct {
 	Wire string `json:"-"`
 	// ReplyTo is the action a result or error answers.
 	ReplyTo string `json:"-"`
+
+	size int
+}
+
+const (
+	// MaxLoggedFrameBytes is how much of one frame the log keeps.
+	MaxLoggedFrameBytes = 8 << 10
+	// maxLogBytes is the budget of one log, on top of the entry count.
+	maxLogBytes = 1 << 20
+)
+
+// clip marks what it cut.
+func clip(frame string) string {
+	if len(frame) <= MaxLoggedFrameBytes {
+		return frame
+	}
+	return Truncate(frame, MaxLoggedFrameBytes) + fmt.Sprintf("...[truncated, %d bytes]", len(frame))
 }
 
 // MessageLog maintains a circular buffer of OCPP messages
@@ -40,6 +58,7 @@ type MessageLog struct {
 	entries    []MessageLogEntry
 	maxEntries int
 	lastSeq    int64
+	bytes      int
 	mu         sync.RWMutex
 }
 
@@ -61,6 +80,11 @@ func (ml *MessageLog) LogMessage(direction MessageDirection, msg Message, rawMes
 
 // Append adds a message and returns the stored entry.
 func (ml *MessageLog) Append(direction MessageDirection, msg Message, rawMessage, wire, replyTo string) MessageLogEntry {
+	payload := msg.Payload
+	if len(wire) > MaxLoggedFrameBytes || len(rawMessage) > MaxLoggedFrameBytes {
+		payload = map[string]any{"truncated": true}
+	}
+
 	ml.mu.Lock()
 	defer ml.mu.Unlock()
 
@@ -71,21 +95,26 @@ func (ml *MessageLog) Append(direction MessageDirection, msg Message, rawMessage
 		Direction:   direction,
 		MessageType: msg.Type,
 		MessageID:   msg.ID,
-		Action:      msg.Action,
-		Payload:     msg.Payload,
+		Action:      Truncate(msg.Action, MaxEnumLength),
+		Payload:     payload,
 		ConnectorID: msg.ConnectorId,
-		RawMessage:  rawMessage,
+		RawMessage:  clip(rawMessage),
 		Seq:         ml.lastSeq,
-		Wire:        wire,
-		ReplyTo:     replyTo,
+		Wire:        clip(wire),
+		ReplyTo:     Truncate(replyTo, MaxEnumLength),
 	}
-
-	// Circular buffer: remove oldest if at capacity
-	if len(ml.entries) >= ml.maxEntries {
-		ml.entries = ml.entries[1:]
-	}
+	// The parsed payload is taken to weigh about as much as its encoding.
+	entry.size = 2*len(entry.RawMessage) + len(entry.Wire)
 
 	ml.entries = append(ml.entries, entry)
+	ml.bytes += entry.size
+
+	// Circular buffer: remove the oldest while over either cap
+	for len(ml.entries) > 1 && (len(ml.entries) > ml.maxEntries || ml.bytes > maxLogBytes) {
+		ml.bytes -= ml.entries[0].size
+		ml.entries[0] = MessageLogEntry{} // released even before the slice moves
+		ml.entries = ml.entries[1:]
+	}
 	return entry
 }
 
@@ -151,6 +180,7 @@ func (ml *MessageLog) Clear() {
 	defer ml.mu.Unlock()
 
 	ml.entries = make([]MessageLogEntry, 0, ml.maxEntries)
+	ml.bytes = 0
 }
 
 // Count returns the current number of entries

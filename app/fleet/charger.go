@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -176,7 +178,19 @@ func (c *Charger) Disconnect() error {
 // client keeps retrying after a failure.
 func (c *Charger) Reconnect() error {
 	c.client.Disconnect()
-	return <-c.client.Connect()
+	err := <-c.client.Connect()
+	if err != nil && c.options.GenericErrors {
+		return errors.New(messaging.Category(err))
+	}
+	return err
+}
+
+// reportable is the last connection error as callers may see it.
+func (c *Charger) reportable(state messaging.State) string {
+	if c.options.GenericErrors && state.Category != "" {
+		return state.Category
+	}
+	return state.LastError
 }
 
 // Touch records control-plane or CSMS activity.
@@ -265,7 +279,7 @@ func (c *Charger) View() View {
 		LastActivityAt:  lastActivity,
 		Connection: ConnectionView{
 			State:                  state.Status,
-			LastError:              state.LastError,
+			LastError:              c.reportable(state),
 			BootNotificationStatus: c.service.BootStatus(),
 			ReconnectAttempts:      state.Attempts,
 		},
@@ -303,7 +317,7 @@ func (c *Charger) logView(entry entities.MessageLogEntry) LogView {
 func (c *Charger) record(direction entities.MessageDirection, message entities.Message, raw []byte) {
 	wire := string(raw)
 	if message.Action == "ChangeConfiguration" {
-		if key, _ := message.Payload["key"].(string); key == "AuthorizationKey" {
+		if key, _ := message.Payload["key"].(string); strings.EqualFold(key, "AuthorizationKey") {
 			message.Payload = map[string]any{"key": key, "value": "REDACTED"}
 			redacted, _ := message.ConvertToRawMessage()
 			wire = string(redacted)

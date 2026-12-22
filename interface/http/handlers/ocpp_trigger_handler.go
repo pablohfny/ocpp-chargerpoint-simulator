@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 
+	"EV-Client-Simulator/app/domain/entities"
 	"EV-Client-Simulator/app/services"
 	"EV-Client-Simulator/interface/http/dto"
 )
@@ -88,6 +89,9 @@ func (h *OCPPTriggerHandler) TriggerAuthorize(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "MISSING_IDTAG", "idTag is required")
 		return
 	}
+	if !withinLimit(w, "idTag", req.IdTag, entities.MaxIdTagLength) {
+		return
+	}
 
 	connectorID := req.ConnectorID
 	if connectorID == 0 {
@@ -113,6 +117,9 @@ func (h *OCPPTriggerHandler) TriggerStartTransaction(w http.ResponseWriter, r *h
 
 	if req.IdTag == "" {
 		writeError(w, http.StatusBadRequest, "MISSING_IDTAG", "idTag is required")
+		return
+	}
+	if !withinLimit(w, "idTag", req.IdTag, entities.MaxIdTagLength) {
 		return
 	}
 

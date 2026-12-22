@@ -87,19 +87,19 @@ func (a *Authenticator) Require(next http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		presented := r.Header.Get("Authorization") != ""
-		if presented && a.Limiter.Blocked(r) {
-			w.Header().Set("Retry-After", "60")
-			WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many failed authentication attempts")
-			return
-		}
-
+		// A valid credential is served whatever others behind the same address
+		// did. Only failures are counted and limited.
 		if a.ValidBearer(r) || a.validBasic(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		if presented {
+		if r.Header.Get("Authorization") != "" {
+			if a.Limiter.Blocked(r) {
+				w.Header().Set("Retry-After", "60")
+				WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many failed authentication attempts")
+				return
+			}
 			a.Limiter.Fail(r)
 		}
 		if a.config.User != "" {
