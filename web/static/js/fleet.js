@@ -139,5 +139,8 @@ export async function deleteCharger(report, trigger) {
     });
     if (!confirmed) return;
     const done = await report.run(`Excluir ${charger.id}`, () => del(chargerURL(charger.id)), trigger);
-    if (done !== undefined) await remove(charger.id);
+    if (done === undefined) return;
+    await remove(charger.id);
+    // The button that had the focus went away with the charger.
+    document.querySelector('.fleet-row[aria-current="true"]')?.focus();
 }

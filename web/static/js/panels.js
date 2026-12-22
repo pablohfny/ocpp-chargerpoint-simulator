@@ -250,6 +250,8 @@ function configKeys(ctx) {
             const value = input.value;
             const done = await report.run(`Gravar ${item.key}`, () => put(url, { key: item.key, value }), save);
             if (done !== undefined) saved = value;
+            // The button is about to hide; do not let the focus fall with it.
+            if (document.activeElement === save) input.focus();
             sync();
         };
         input.addEventListener('input', sync);

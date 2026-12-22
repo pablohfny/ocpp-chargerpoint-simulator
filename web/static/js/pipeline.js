@@ -32,6 +32,7 @@ export function createPipeline(root) {
         on: {
             submit: async (event) => {
                 event.preventDefault();
+                if (arm.getAttribute('aria-disabled') === 'true') return;
                 const next = await contextReport.run('Armar contexto', () => post(`${V1}/pipeline/start-context`, {
                     partnerSlug: partner.value,
                     locationId: location_.value.trim(),
@@ -67,7 +68,6 @@ export function createPipeline(root) {
         block(arm, partners.length ? '' : 'Cadastre um parceiro em “Parceiro OCPI” primeiro');
         if (!partners.length) contextReport.fail({ message: 'Nenhum parceiro cadastrado. Crie um em “Parceiro OCPI”.' });
         else contextReport.clear();
-        arm.disabled = !partners.length;
         if (!location_.value) location_.value = state?.context.locationId || defaults.locationId || '';
         if (!evse.value) evse.value = state?.context.evseUid || defaults.evseUid || '';
     }
@@ -107,6 +107,7 @@ export function createPipeline(root) {
         setText(stageHint, state.stageHint || '');
 
         const list = state.actions || [];
+        const focused = actions.contains(document.activeElement) ? document.activeElement.textContent : '';
         replace(actions, list.length ? list.map((action) => button(action.label, async (event) => {
             const next = await actionReport.run(action.label, () => post(`${V1}/pipeline/action`, { action: action.id }), event.currentTarget);
             if (!next) return;
@@ -116,6 +117,11 @@ export function createPipeline(root) {
             refresh().catch(() => {});
         }, { class: action.primary ? 'solid' : action.destructive ? 'danger' : '', dataset: action.hint ? { tip: action.hint } : {} }))
             : h('span', { class: 'hint', text: 'Nenhuma ação disponível nesta etapa.' }));
+        // Redrawing the bar must not drop a keyboard operator at the top.
+        if (focused) {
+            const again = [...actions.children].find((node) => node.textContent === focused) || actions.querySelector('.btn');
+            again?.focus();
+        }
 
         const run = state.run || {};
         setText(facts, [['variação', run.variant], ['command_uid', run.commandUid], ['contract_id', run.contractId],

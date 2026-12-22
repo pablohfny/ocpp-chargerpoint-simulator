@@ -101,6 +101,12 @@ async function start() {
     views.pipeline.api = createPipeline(views.pipeline.node);
     views.ajustes.api = createSettings(views.ajustes.node);
 
+    // A hash change would be read as a route.
+    document.querySelector('.skip').addEventListener('click', (event) => {
+        event.preventDefault();
+        $('main').focus();
+    });
+
     onReachability((up) => {
         backendUp = up;
         renderStatus();
