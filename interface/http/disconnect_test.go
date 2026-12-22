@@ -63,6 +63,12 @@ func TestClearFaultRestoresTheTransactionStatus(t *testing.T) {
 
 func TestUnplugDuringChargeStopsTheTransaction(t *testing.T) {
 	env, point := chargingEnv(t)
+	// The first MeterValues carries 0 Wh: unplug only once energy has flowed.
+	for deadline := time.Now().Add(5 * time.Second); point.Snapshot().MeterValue == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the meter never advanced")
+		}
+	}
 
 	env.expect(t, "POST", connector1+"/unplug", "", 200)
 
