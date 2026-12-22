@@ -2,355 +2,38 @@
 <html lang="pt-BR">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Simulador NuCharge</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Bancada OCPP</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/app.css">
+    <script type="module" src="/js/main.js"></script>
 </head>
 <body>
-    <div class="topbar">
-        <div class="brand">
-            <h1>Simulador NuCharge</h1>
-            <span class="brand-sub" id="stationId">carregador virtual</span>
-        </div>
-        <div class="topbar-right">
-            <div class="connection">
-                <span class="dot" id="connectionDot"></span>
-                <span id="connectionText">Desconectado</span>
-            </div>
-            <button class="btn btn-small" id="connectionToggle" type="button" disabled>Desconectar</button>
-            <span class="topbar-message" id="connectionMessage"></span>
-            <a class="topbar-link" href="/legacy">Painel legado</a>
-        </div>
+    <a class="skip" href="#main">Ir para o conteúdo</a>
+    <header class="masthead">
+        <h1>Bancada OCPP</h1>
+        <nav class="views" aria-label="Áreas">
+            <a href="#/bancada" data-view="bancada">Bancada</a>
+            <a href="#/ocpi" data-view="ocpi">Parceiro OCPI</a>
+            <a href="#/pipeline" data-view="pipeline">Pipeline</a>
+            <a href="#/ajustes" data-view="ajustes">Ajustes</a>
+        </nav>
+        <span class="live" id="liveState" role="status">Conectando…</span>
+        <button class="btn quiet" id="themeToggle" type="button">Tema</button>
+    </header>
+    <div class="banner" id="banner" role="alert" hidden></div>
+    <div class="shell">
+        <aside class="fleet" id="fleet" aria-label="Carregadores"></aside>
+        <main id="main" tabindex="-1">
+            <section id="view-bancada" class="view bench" hidden>
+                <div class="workspace" id="workspace"></div>
+                <div class="trace" id="trace"></div>
+            </section>
+            <section id="view-ocpi" class="view" hidden></section>
+            <section id="view-pipeline" class="view" hidden></section>
+            <section id="view-ajustes" class="view" hidden></section>
+        </main>
     </div>
-
-    <nav class="tabs" id="tabs">
-        <button class="tab" data-tab="pipeline" type="button">⚡ Pipeline</button>
-        <button class="tab" data-tab="carregador" type="button">🚗 Carregador</button>
-        <button class="tab" data-tab="parceiros" type="button">🏦 Parceiros</button>
-        <button class="tab" data-tab="config" type="button">⚙️ Config</button>
-    </nav>
-
-    <main>
-        <!-- ============ Pipeline ============ -->
-        <section class="panel-view" id="view-pipeline" hidden>
-            <div class="panel">
-                <div class="panel-header">
-                    <span class="panel-title">Contexto do teste</span>
-                    <span class="hint" id="contextSummary"></span>
-                </div>
-                <div class="panel-body">
-                    <div class="form-grid">
-                        <div class="field">
-                            <label for="contextPartner">Parceiro</label>
-                            <select id="contextPartner"></select>
-                        </div>
-                        <div class="field">
-                            <label for="contextLocation">Location ID</label>
-                            <input id="contextLocation" placeholder="LOC-1">
-                        </div>
-                        <div class="field">
-                            <label for="contextEvse">EVSE UID</label>
-                            <input id="contextEvse" placeholder="EVSE-1">
-                        </div>
-                        <div class="field">
-                            <label for="contextConnector">Connector ID (OCPI)</label>
-                            <input id="contextConnector" placeholder="1">
-                        </div>
-                        <div class="field">
-                            <label for="contextOcppConnector">Conector OCPP</label>
-                            <input id="contextOcppConnector" type="number" min="1" value="1">
-                        </div>
-                    </div>
-                    <div class="button-row">
-                        <button class="btn btn-primary" id="armContextButton" type="button">Armar contexto</button>
-                    </div>
-                    <div class="message" id="contextMessage"></div>
-                </div>
-            </div>
-
-            <div class="panel">
-                <div class="panel-header">
-                    <span class="panel-title">Fluxo fim a fim</span>
-                    <span class="hint" id="pipelineCharger"></span>
-                </div>
-                <div class="panel-body">
-                    <div class="pipeline" id="pipelineHops"></div>
-                </div>
-            </div>
-
-            <div class="panel">
-                <div class="panel-header">
-                    <span class="panel-title">Ações desta etapa</span>
-                </div>
-                <div class="panel-body">
-                    <div class="stage-banner" id="stageBanner">
-                        <span class="stage-name" id="stageName">Sem contexto</span>
-                        <span class="stage-hint" id="stageHint"></span>
-                    </div>
-                    <div class="action-bar" id="actionBar"></div>
-                    <div class="message" id="actionMessage"></div>
-                    <div class="run-facts" id="runFacts"></div>
-                </div>
-            </div>
-
-            <div class="panel">
-                <div class="panel-header">
-                    <span class="panel-title">Eventos da rodada</span>
-                </div>
-                <div class="panel-body">
-                    <div class="event-list compact" id="pipelineEvents">
-                        <div class="empty-state">Arme o contexto para acompanhar os eventos.</div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- ============ Carregador ============ -->
-        <section class="panel-view" id="view-carregador" hidden>
-            <div class="grid-2">
-                <div class="panel">
-                    <div class="panel-header">
-                        <span class="panel-title">Carregador virtual</span>
-                        <span class="hint" id="chargerConnectorLabel">Conector 1</span>
-                    </div>
-                    <div class="panel-body">
-                        <div class="battery">
-                            <div class="ring">
-                                <svg viewBox="0 0 120 120">
-                                    <circle class="ring-track" cx="60" cy="60" r="52"></circle>
-                                    <circle class="ring-value" id="ringValue" cx="60" cy="60" r="52"
-                                            stroke-dasharray="326.7" stroke-dashoffset="326.7"></circle>
-                                </svg>
-                                <div class="ring-readout">
-                                    <div class="ring-percent" id="batteryPercent">--<span>%</span></div>
-                                    <div class="ring-caption" id="batteryLabel">Bateria</div>
-                                </div>
-                            </div>
-                            <div class="status-pill" id="chargerStatus">--</div>
-                        </div>
-
-                        <div class="stat-grid stat-grid-spaced">
-                            <div class="stat">
-                                <div class="stat-label">Energia</div>
-                                <div class="stat-value" id="chargerEnergy">0,00 kWh</div>
-                            </div>
-                            <div class="stat">
-                                <div class="stat-label">Transação</div>
-                                <div class="stat-value" id="chargerTransaction">--</div>
-                            </div>
-                            <div class="stat">
-                                <div class="stat-label">Cabo</div>
-                                <div class="stat-value" id="chargerCable">--</div>
-                            </div>
-                        </div>
-
-                        <div class="button-row">
-                            <button class="btn btn-success" id="chargerPrimary" type="button" disabled>Carregando...</button>
-                        </div>
-                        <div class="message" id="chargerMessage"></div>
-                    </div>
-                </div>
-
-                <div class="panel">
-                    <div class="panel-header">
-                        <span class="panel-title">Controles OCPP</span>
-                    </div>
-                    <div class="panel-body">
-                        <div class="control-group">
-                            <h3>Cabo e recarga</h3>
-                            <div class="action-bar">
-                                <button class="btn" data-charger-action="plug" type="button">Plugar</button>
-                                <button class="btn" data-charger-action="unplug" type="button">Desplugar</button>
-                                <button class="btn" data-charger-action="stop" type="button">Parar transação</button>
-                            </div>
-                        </div>
-                        <div class="control-group">
-                            <h3>Pausas</h3>
-                            <div class="action-bar">
-                                <button class="btn" data-charger-action="suspend-ev" type="button">Suspender EV</button>
-                                <button class="btn" data-charger-action="suspend-evse" type="button">Suspender EVSE</button>
-                                <button class="btn" data-charger-action="resume" type="button">Retomar</button>
-                            </div>
-                        </div>
-                        <div class="control-group">
-                            <h3>Falhas e disponibilidade</h3>
-                            <div class="action-bar">
-                                <button class="btn btn-warn" data-charger-action="fault" type="button">Injetar falha</button>
-                                <button class="btn" data-charger-action="clear-fault" type="button">Limpar falha</button>
-                                <button class="btn" data-charger-action="unavailable" type="button">Indisponível</button>
-                                <button class="btn" data-charger-action="available" type="button">Disponível</button>
-                            </div>
-                        </div>
-                        <div class="control-group">
-                            <h3>Mensagens avulsas</h3>
-                            <div class="action-bar">
-                                <button class="btn" data-charger-trigger="meter-values" type="button">Enviar meter</button>
-                                <button class="btn" data-charger-trigger="status-notification" type="button">StatusNotification</button>
-                                <button class="btn" data-charger-trigger="heartbeat" type="button">Heartbeat</button>
-                                <button class="btn" data-charger-trigger="boot-notification" type="button">BootNotification</button>
-                            </div>
-                        </div>
-                        <div class="message" id="chargerControlMessage"></div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- ============ Parceiros ============ -->
-        <section class="panel-view" id="view-parceiros" hidden>
-            <div class="grid-2">
-                <div>
-                    <div class="panel">
-                        <div class="panel-header">
-                            <span class="panel-title">Parceiros OCPI</span>
-                            <button class="btn btn-small" id="newPartnerButton" type="button">Novo</button>
-                        </div>
-                        <div class="panel-body">
-                            <div class="partner-list" id="partnerList"></div>
-                        </div>
-                    </div>
-
-                    <div class="panel">
-                        <div class="panel-header">
-                            <span class="panel-title" id="partnerFormTitle">Novo parceiro</span>
-                        </div>
-                        <div class="panel-body">
-                            <form id="partnerForm">
-                                <div class="form-grid">
-                                    <div class="field">
-                                        <label for="fieldSlug">Slug</label>
-                                        <input id="fieldSlug" name="slug" placeholder="nayax-sim" required>
-                                    </div>
-                                    <div class="field">
-                                        <label for="fieldName">Nome</label>
-                                        <input id="fieldName" name="name" placeholder="Nayax" required>
-                                    </div>
-                                    <div class="field">
-                                        <label for="fieldPartyId">Party ID</label>
-                                        <input id="fieldPartyId" name="partyId" maxlength="3" placeholder="NYX" required>
-                                    </div>
-                                    <div class="field">
-                                        <label for="fieldCountryCode">País</label>
-                                        <input id="fieldCountryCode" name="countryCode" maxlength="2" placeholder="BR" required>
-                                    </div>
-                                    <div class="field full">
-                                        <label for="fieldTokenToCallUs">Token para chamar a plataforma</label>
-                                        <input id="fieldTokenToCallUs" name="tokenToCallUs" placeholder="token_b">
-                                        <span class="hint">Enviado por nós ao comandar o ocpi-service.</span>
-                                    </div>
-                                    <div class="field full">
-                                        <label for="fieldTokenExpected">Token esperado da plataforma</label>
-                                        <input id="fieldTokenExpected" name="tokenExpected" placeholder="token_a" required>
-                                        <span class="hint">Exigido nos pushes que a plataforma envia para nós.</span>
-                                    </div>
-                                    <div class="field full">
-                                        <label for="fieldOcpiBaseUrl">URL do OCPI da plataforma</label>
-                                        <input id="fieldOcpiBaseUrl" name="ocpiBaseUrl" placeholder="https://ocpi.example.com">
-                                    </div>
-                                    <div class="field full">
-                                        <label for="fieldPublicBaseUrl">URL pública deste simulador</label>
-                                        <input id="fieldPublicBaseUrl" name="publicBaseUrl" placeholder="https://sim.example.com">
-                                    </div>
-                                </div>
-                                <div class="button-row">
-                                    <button type="submit" class="btn btn-success" id="savePartnerButton">Salvar</button>
-                                    <button type="button" class="btn" id="cancelPartnerButton">Cancelar</button>
-                                    <button type="button" class="btn btn-danger initially-hidden" id="deletePartnerButton">Excluir</button>
-                                </div>
-                                <div class="message" id="partnerFormMessage"></div>
-                            </form>
-                        </div>
-                    </div>
-                </div>
-
-                <div>
-                    <div class="panel">
-                        <div class="panel-header">
-                            <span class="panel-title" id="partnerCommandTitle">Comandos</span>
-                        </div>
-                        <div class="panel-body" id="partnerCommandBody">
-                            <div class="empty-state">Selecione um parceiro para enviar comandos.</div>
-                        </div>
-                    </div>
-
-                    <div class="panel">
-                        <div class="panel-header">
-                            <span class="panel-title">Eventos</span>
-                            <button class="btn btn-small" id="clearEventsButton" type="button" disabled>Limpar</button>
-                        </div>
-                        <div class="panel-body">
-                            <div class="event-list" id="partnerEvents">
-                                <div class="empty-state">Nenhum evento ainda.</div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </section>
-
-        <!-- ============ Config ============ -->
-        <section class="panel-view" id="view-config" hidden>
-            <div class="panel">
-                <div class="panel-header">
-                    <span class="panel-title">Configuração editável</span>
-                    <span class="hint">Salvo em arquivo — vence as variáveis de ambiente no próximo boot.</span>
-                </div>
-                <div class="panel-body">
-                    <form id="settingsForm">
-                        <div class="form-grid">
-                            <div class="field full">
-                                <label for="settingOcpiBaseUrl">URL do OCPI da plataforma</label>
-                                <input id="settingOcpiBaseUrl" placeholder="https://ocpi.example.com" required>
-                                <span class="hint">Para onde os comandos START/STOP_SESSION são enviados.</span>
-                            </div>
-                            <div class="field full">
-                                <label for="settingPublicBaseUrl">URL pública deste simulador</label>
-                                <input id="settingPublicBaseUrl" placeholder="https://sim.example.com" required>
-                                <span class="hint">Base do response_url e dos receivers entregues à plataforma.</span>
-                            </div>
-                            <div class="field">
-                                <label for="settingLocation">Location ID padrão</label>
-                                <input id="settingLocation" placeholder="LOC-1">
-                            </div>
-                            <div class="field">
-                                <label for="settingEvse">EVSE UID padrão</label>
-                                <input id="settingEvse" placeholder="EVSE-1">
-                            </div>
-                            <div class="field">
-                                <label for="settingConnector">Connector ID padrão</label>
-                                <input id="settingConnector" placeholder="1">
-                            </div>
-                            <div class="field">
-                                <label for="settingBattery">Capacidade da bateria (kWh)</label>
-                                <input id="settingBattery" type="number" min="1" step="1" required>
-                            </div>
-                        </div>
-                        <div class="button-row">
-                            <button type="submit" class="btn btn-primary" id="saveSettingsButton">Salvar configuração</button>
-                            <button type="button" class="btn" id="reloadSettingsButton">Recarregar</button>
-                        </div>
-                        <div class="message" id="settingsMessage"></div>
-                    </form>
-                </div>
-            </div>
-
-            <div class="panel">
-                <div class="panel-header">
-                    <span class="panel-title">Fixo no boot</span>
-                    <span class="hint">Definido por flag ou variável de ambiente; exige reiniciar o processo.</span>
-                </div>
-                <div class="panel-body">
-                    <div class="readonly-list" id="runtimeList"></div>
-                </div>
-            </div>
-        </section>
-    </main>
-
-    <script src="/app.js"></script>
-    <script src="/pipeline.js"></script>
-    <script src="/charger.js"></script>
-    <script src="/partners.js"></script>
-    <script src="/config.js"></script>
-    <script src="/boot.js"></script>
+    <noscript>Este painel precisa de JavaScript.</noscript>
 </body>
 </html>
