@@ -26,8 +26,18 @@ type OCPIReceiverHandler struct {
 
 // AttemptLimiter slows down token guessing.
 type AttemptLimiter interface {
-	Blocked(r *http.Request) bool
-	Fail(r *http.Request)
+	// Evaluate runs check under the limit of the request's address. evaluated
+	// is false when the request must be turned away unchecked.
+	Evaluate(r *http.Request, check func() bool) (ok, evaluated bool)
+}
+
+// authorize checks the OCPI token of an inbound request.
+func authorize(limiter AttemptLimiter, partners *services.OCPIPartnerService, slug string, r *http.Request) (ok, evaluated bool) {
+	check := func() bool { return partners.Authorizes(slug, r.Header.Get("Authorization")) }
+	if limiter == nil {
+		return check(), true
+	}
+	return limiter.Evaluate(r, check)
 }
 
 // NewOCPIReceiverHandler creates the receiver handler.
@@ -59,8 +69,8 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 		return
 	}
 
-	authorized := h.partners.Authorizes(partner.Slug, r.Header.Get("Authorization"))
-	if !authorized && h.limiter != nil && h.limiter.Blocked(r) {
+	authorized, evaluated := authorize(h.limiter, h.partners, partner.Slug, r)
+	if !evaluated {
 		writeOCPI(w, http.StatusTooManyRequests, nil, entities.OCPIStatusInvalidParameters, "Too many failed attempts")
 		return
 	}
@@ -86,9 +96,6 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 	}
 
 	if !authorized {
-		if h.limiter != nil {
-			h.limiter.Fail(r)
-		}
 		event.Kind = entities.OCPIEventAuthFailed
 		event.AuthFailed = true
 		event.StatusCode = http.StatusUnauthorized

@@ -59,6 +59,11 @@ func equal(given, want string) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
+func hasBearer(r *http.Request) bool {
+	scheme, _, found := strings.Cut(r.Header.Get("Authorization"), " ")
+	return found && strings.EqualFold(scheme, "Bearer")
+}
+
 // ValidBearer reports whether the request carries the service token.
 func (a *Authenticator) ValidBearer(r *http.Request) bool {
 	if a.config.Token == "" {
@@ -87,21 +92,21 @@ func (a *Authenticator) Require(next http.Handler) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A valid credential is served whatever others behind the same address
-		// did. Only failures are counted and limited.
-		if a.ValidBearer(r) || a.validBasic(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
-
+		// Only a presented credential is an attempt. A valid one is always
+		// served, though slowed when others behind its address keep failing.
 		if r.Header.Get("Authorization") != "" {
-			if a.Limiter.Blocked(r) {
-				w.Header().Set("Retry-After", "60")
-				WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many failed authentication attempts")
+			ok, evaluated := a.Limiter.Evaluate(r, func() bool { return a.ValidBearer(r) || a.validBasic(r) })
+			if !evaluated {
+				w.Header().Set("Retry-After", "1")
+				WriteError(w, http.StatusTooManyRequests, "RATE_LIMITED", "too many authentication attempts waiting")
 				return
 			}
-			a.Limiter.Fail(r)
+			if ok {
+				next.ServeHTTP(w, r)
+				return
+			}
 		}
+
 		if a.config.User != "" {
 			w.Header().Set("WWW-Authenticate", `Basic realm="`+a.config.Realm+`", charset="UTF-8"`)
 		} else {
@@ -117,10 +122,12 @@ func (a *Authenticator) Require(next http.Handler) http.Handler {
 }
 
 // CSRF refuses cross-origin state changes. Browsers attach basic credentials on
-// their own, so the origin has to match; bearer tokens are never ambient.
+// their own, so the origin has to match. A bearer header is never ambient and
+// cannot be set across origins without a preflight we do not grant. The token is
+// not checked here: that would answer guesses outside the limiter.
 func (a *Authenticator) CSRF(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet || r.Method == http.MethodHead || a.ValidBearer(r) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || hasBearer(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -175,20 +182,46 @@ func WriteError(w http.ResponseWriter, status int, code, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
-// FailureLimiter counts failed authentications per remote address.
+// FailureLimiter counts failed authentications per remote address. An address
+// over the limit is not refused, which would lock out whoever shares it, nor
+// answered differently, which would tell a guesser what worked: its attempts
+// are evaluated one at a time, each after a delay.
 type FailureLimiter struct {
 	mu         sync.Mutex
 	failures   map[string][]time.Time
+	queues     map[string]*addressQueue
+	queued     int
 	limit      int
 	window     time.Duration
+	delay      time.Duration
 	trustProxy bool
 }
 
-const maxTrackedAddresses = 10000
+// addressQueue holds the requests of one address over the limit.
+type addressQueue struct {
+	turn chan struct{}
+	size int
+}
 
-// NewFailureLimiter blocks an address after limit failures within window.
+const (
+	maxTrackedAddresses = 10000
+
+	tarpitDelay = time.Second
+	// Ten seconds of queue stays inside the server's write timeout.
+	maxQueuedPerAddress = 10
+	maxQueued           = 200
+)
+
+// NewFailureLimiter slows an address down after limit failures within window.
 func NewFailureLimiter(limit int, window time.Duration, trustProxy bool) *FailureLimiter {
-	return &FailureLimiter{failures: make(map[string][]time.Time), limit: limit, window: window, trustProxy: trustProxy}
+	return &FailureLimiter{
+		failures:   make(map[string][]time.Time),
+		queues:     make(map[string]*addressQueue),
+		limit:      limit,
+		window:     window,
+		delay:      tarpitDelay,
+		trustProxy: trustProxy,
+	}
 }
 
 func (l *FailureLimiter) address(r *http.Request) string {
@@ -221,19 +254,8 @@ func (l *FailureLimiter) recent(address string, now time.Time) []time.Time {
 	return kept
 }
 
-// Blocked reports whether the address used up its attempts.
-func (l *FailureLimiter) Blocked(r *http.Request) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.recent(l.address(r), time.Now())) >= l.limit
-}
-
-// Fail records one failed attempt.
-func (l *FailureLimiter) Fail(r *http.Request) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+func (l *FailureLimiter) failLocked(address string) {
 	now := time.Now()
-	address := l.address(r)
 	if len(l.failures) >= maxTrackedAddresses {
 		for other := range l.failures {
 			l.recent(other, now)
@@ -242,5 +264,68 @@ func (l *FailureLimiter) Fail(r *http.Request) {
 			clear(l.failures)
 		}
 	}
-	l.failures[address] = append(l.recent(address, now), now)
+	failures := append(l.recent(address, now), now)
+	// Only the last ones decide whether the address is over the limit.
+	if len(failures) > l.limit {
+		failures = failures[len(failures)-l.limit:]
+	}
+	l.failures[address] = failures
+}
+
+// Evaluate runs a credential check for the request's address and counts its
+// failure. evaluated is false when the check did not run: the queue of an
+// address over the limit is full, or the request was cancelled while waiting.
+func (l *FailureLimiter) Evaluate(r *http.Request, check func() bool) (ok, evaluated bool) {
+	address := l.address(r)
+
+	l.mu.Lock()
+	if len(l.recent(address, time.Now())) < l.limit {
+		// Checked and counted in one step, so a burst cannot outrun the count.
+		defer l.mu.Unlock()
+		if ok = check(); !ok {
+			l.failLocked(address)
+		}
+		return ok, true
+	}
+	queue := l.queues[address]
+	if queue == nil {
+		queue = &addressQueue{turn: make(chan struct{}, 1)}
+	}
+	if queue.size >= maxQueuedPerAddress || l.queued >= maxQueued {
+		l.mu.Unlock()
+		return false, false
+	}
+	l.queues[address] = queue
+	queue.size++
+	l.queued++
+	l.mu.Unlock()
+
+	defer func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.queued--
+		if queue.size--; queue.size == 0 {
+			delete(l.queues, address)
+		}
+	}()
+
+	select {
+	case queue.turn <- struct{}{}:
+	case <-r.Context().Done():
+		return false, false
+	}
+	defer func() { <-queue.turn }()
+
+	select {
+	case <-time.After(l.delay):
+	case <-r.Context().Done():
+		return false, false
+	}
+
+	if ok = check(); !ok {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.failLocked(address)
+	}
+	return ok, true
 }

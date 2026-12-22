@@ -140,8 +140,8 @@ func (h *OCPIHandshakeHandler) authorized(w http.ResponseWriter, r *http.Request
 		return partner, false
 	}
 
-	ok := h.partners.Authorizes(partner.Slug, r.Header.Get("Authorization"))
-	if !ok && h.limiter != nil && h.limiter.Blocked(r) {
+	ok, evaluated := authorize(h.limiter, h.partners, partner.Slug, r)
+	if !evaluated {
 		writeOCPI(w, http.StatusTooManyRequests, nil, entities.OCPIStatusInvalidParameters, "Too many failed attempts")
 		return partner, false
 	}
@@ -160,9 +160,6 @@ func (h *OCPIHandshakeHandler) authorized(w http.ResponseWriter, r *http.Request
 	h.events.Record(event)
 
 	if !ok {
-		if h.limiter != nil {
-			h.limiter.Fail(r)
-		}
 		writeOCPI(w, http.StatusUnauthorized, nil, entities.OCPIStatusInvalidParameters, "Invalid or missing authorization token")
 		return partner, false
 	}

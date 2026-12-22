@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"EV-Client-Simulator/app/domain/entities"
 	"EV-Client-Simulator/app/services"
@@ -45,8 +46,13 @@ func TestReceiverFailuresDoNotLockTheOperator(t *testing.T) {
 		last = serve(http.MethodPost, "/ocpi/p/p/receiver/2.2.1/cdrs", "Token wrong", `{}`)
 	}
 
-	if last != http.StatusTooManyRequests {
-		t.Errorf("guessing the OCPI token = %d, expected 429", last)
+	// Over the limit the answer stays 401: only slower.
+	if last != http.StatusUnauthorized {
+		t.Errorf("guessing the OCPI token = %d, expected 401", last)
+	}
+	started := time.Now()
+	if actual := serve(http.MethodPost, "/ocpi/p/p/receiver/2.2.1/cdrs", "Token wrong", `{}`); actual != http.StatusUnauthorized || time.Since(started) < time.Second {
+		t.Errorf("over the limit = %d after %v", actual, time.Since(started))
 	}
 	if actual := serve(http.MethodGet, "/ocpi/api/partners", "Basic d3Jvbmc6d3Jvbmc=", ""); actual != http.StatusUnauthorized {
 		t.Errorf("control API shares the receiver limiter: %d", actual)
