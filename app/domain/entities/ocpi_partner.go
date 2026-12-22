@@ -2,6 +2,7 @@ package entities
 
 import (
 	"crypto/subtle"
+	"encoding/base64"
 	"errors"
 	"regexp"
 	"strings"
@@ -31,6 +32,17 @@ type OCPIPartner struct {
 	// PublicBaseURL is this simulator's own public URL, used to build the
 	// response_url and receiver URLs handed to the platform.
 	PublicBaseURL string `json:"publicBaseUrl"`
+	// SendRawToken sends tokens as they are instead of base64 encoded.
+	SendRawToken bool `json:"sendRawToken"`
+	// Handshake is filled by the registration flow.
+	Handshake *OCPIHandshake `json:"handshake,omitempty"`
+}
+
+// Masked returns a copy safe to show.
+func (p OCPIPartner) Masked() OCPIPartner {
+	p.TokenToCallUs = MaskToken(p.TokenToCallUs)
+	p.TokenExpected = MaskToken(p.TokenExpected)
+	return p
 }
 
 // Validate checks the partner profile for required and well formed fields.
@@ -68,13 +80,19 @@ func (p *OCPIPartner) Normalize() {
 	p.PublicBaseURL = strings.TrimRight(strings.TrimSpace(p.PublicBaseURL), "/")
 }
 
-// MatchesAuthorization reports whether the given Authorization header value is
-// exactly the `Token {tokenExpected}` this partner requires. The comparison is
-// verbatim: no base64 decoding and no case folding, so a platform sending an
-// encoded or differently cased token is correctly rejected.
+// MatchesAuthorization reports whether the Authorization header carries the
+// partner's expected token, base64 encoded as OCPI 2.2.1 asks or as is. The
+// comparison is otherwise verbatim: no case folding and no trimming.
 func (p *OCPIPartner) MatchesAuthorization(header string) bool {
-	if p.TokenExpected == "" {
+	return MatchesOCPIToken(header, p.TokenExpected)
+}
+
+// MatchesOCPIToken compares an Authorization header with a token.
+func MatchesOCPIToken(header, token string) bool {
+	if token == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(header), []byte("Token "+p.TokenExpected)) == 1
+	raw := subtle.ConstantTimeCompare([]byte(header), []byte("Token "+token))
+	encoded := subtle.ConstantTimeCompare([]byte(header), []byte("Token "+base64.StdEncoding.EncodeToString([]byte(token))))
+	return raw|encoded == 1
 }

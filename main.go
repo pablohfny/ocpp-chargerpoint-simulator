@@ -160,12 +160,14 @@ func setupOCPI(
 		fmt.Printf("Warning: could not load OCPI events: %v\n", err)
 	}
 
-	commandService := services.NewOCPICommandService(partnerService, eventService, infrastructure_http.NewOCPIClient())
+	client := infrastructure_http.NewOCPIClient()
+	commandService := services.NewOCPICommandService(partnerService, eventService, client)
 
 	interface_http.RegisterOCPIRoutes(router, interface_http.OCPIDependencies{
 		Partners:  partnerService,
 		Events:    eventService,
 		Commands:  commandService,
+		Handshake: services.NewOCPIHandshakeService(partnerService, eventService, client),
 		Settings:  settings,
 		BasicAuth: auth.Require,
 		Limiter:   auth.Limiter,
