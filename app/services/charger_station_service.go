@@ -139,6 +139,12 @@ func (service *ChargerStationService) processStartRemoteTransactionCall(message 
 
 	if err := point.StartRemoteTransaction(); err != nil {
 		service.sendMessage(factories.CreateRemoteStartTransactionResult(connectorId, message.ID, map[string]interface{}{"status": "Rejected"}))
+		// A session the charger started itself (auto-charge: the server still
+		// sends a RemoteStartTransaction once it accepts the transaction) keeps
+		// running when that command is refused, as on a real charger.
+		if point.CurrentTransaction != 0 {
+			return
+		}
 		time.Sleep(1 * time.Second)
 		point.SetStatus(entities.StatusAvailable)
 		service.sendMessage(factories.CreateStatusNotificationCall(connectorId, point.GetStatusString()))
