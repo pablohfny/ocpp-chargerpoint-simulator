@@ -162,11 +162,15 @@ const SIMULATION_GROUPS = [
         ['internalErrorRate', 'InternalError'], ['notImplementedRate', 'NotImplemented'], ['notSupportedRate', 'NotSupported'],
         ['messageTimeoutRate', 'Sem resposta'], ['malformedMessageRate', 'Mensagem malformada'],
     ]],
+    ['chargingBehavior', 'Comportamento da recarga', {}, [
+        ['meterIncrementIntervalSec', 'Passo de energia a cada (s)', { min: 0, max: 3600, step: 1 }, 'Sem potência definida; 0 vale 10 s'],
+        ['evDisconnectProbability', 'Chance de o veículo sair (0 a 1)', { min: 0, max: 1 }, 'Sorteada a cada leitura do medidor'],
+    ]],
 ];
 
 function behaviour(ctx) {
     const groups = SIMULATION_GROUPS.map(([key, legend, limits, list]) => ({
-        key, legend, inputs: list.map(([name, label]) => ({ name, label, input: numberInput({ ...limits, required: true }) })),
+        key, legend, inputs: list.map(([name, label, own, hint]) => ({ name, label, hint, input: numberInput({ ...limits, ...own, required: true }) })),
     }));
     const injection = h('input', { type: 'checkbox' });
     const tx = {
@@ -203,7 +207,7 @@ function behaviour(ctx) {
                 h('div', { class: 'grid three' }, Object.values(tx).map(([label, input]) => field(label, input)))),
             groups.map((g) => h('fieldset', {}, h('legend', { text: g.legend }),
                 g.key === 'errorInjection' ? h('label', { class: 'check' }, injection, 'Ligar a injeção de erros') : null,
-                h('div', { class: 'grid three' }, g.inputs.map(({ label, input }) => field(label, input))))),
+                h('div', { class: 'grid three' }, g.inputs.map(({ label, input, hint }) => field(label, input, hint))))),
         ],
         onSubmit: async () => {
             const body = {};
