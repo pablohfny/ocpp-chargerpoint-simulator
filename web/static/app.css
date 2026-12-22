@@ -429,7 +429,7 @@ form { display: flex; flex-direction: column; gap: 12px; }
 .scroller { flex: 1; min-height: 0; overflow: auto; }
 .scroller .empty { padding: 20px 12px; }
 .frames { list-style: none; }
-.frame { border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-size: auto 30px; }
+.frame { border-bottom: 1px solid var(--line); }
 .frame.in { background: var(--sunken); }
 .frame.paired { box-shadow: inset 3px 0 0 var(--focus); }
 .f-line {

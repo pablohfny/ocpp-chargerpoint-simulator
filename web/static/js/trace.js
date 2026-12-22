@@ -58,7 +58,7 @@ export function createTrace(root) {
         clearLog();
     }, event.currentTarget), { class: 'small' });
     const exportLink = h('a', { class: 'btn small', text: 'Baixar JSONL', hidden: true });
-    const older = button('', () => { limit += PAGE; render(false); }, { class: 'wide quiet small' });
+    const older = button('', () => { limit += PAGE; render(true); }, { class: 'wide quiet small' });
     const list = h('ol', { class: 'frames' });
     const placeholder = h('div');
     const scroller = h('div', { class: 'scroller', tabIndex: 0, 'aria-label': 'Mensagens OCPP, da mais antiga para a mais nova' }, older, placeholder, list);
@@ -72,6 +72,8 @@ export function createTrace(root) {
 
     actionFilter.addEventListener('change', () => render());
     textFilter.addEventListener('input', () => render());
+    // The pane has no height while its view is hidden.
+    new ResizeObserver(() => toTail()).observe(scroller);
     document.addEventListener('keydown', (event) => {
         if (event.key !== '/' || root.closest('[hidden]') || event.target.closest?.('input, select, textarea, dialog')) return;
         event.preventDefault();
@@ -171,7 +173,11 @@ export function createTrace(root) {
         return node;
     }
 
-    const atBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
+    let follow = true;
+    scroller.addEventListener('scroll', () => {
+        follow = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
+    });
+    const toTail = () => { if (follow) scroller.scrollTop = scroller.scrollHeight; };
 
     function paintChrome(shown, total) {
         older.hidden = total <= shown;
@@ -184,14 +190,15 @@ export function createTrace(root) {
         replace(placeholder, state);
     }
 
-    function render(toBottom = true) {
-        const stick = toBottom || atBottom();
+    function render(toTop = false) {
+        follow = !toTop;
         const filtered = items.filter(matches);
         const visible = filtered.slice(-limit);
         rows = new Map();
         replace(list, visible.map(buildRow));
         paintChrome(visible.length, filtered.length);
-        if (stick) scroller.scrollTop = scroller.scrollHeight;
+        if (toTop) scroller.scrollTop = 0;
+        toTail();
     }
 
     function rebuild() {
@@ -220,12 +227,11 @@ export function createTrace(root) {
         if (request) setText(request.latency, timing(pair.request));
 
         if (!matches(item)) return;
-        const stick = atBottom();
         list.append(buildRow(item));
         while (list.childElementCount > limit) list.firstChild.remove();
         const total = items.filter(matches).length;
         paintChrome(list.childElementCount, total);
-        if (stick) scroller.scrollTop = scroller.scrollHeight;
+        toTail();
     }
 
     // The export route may be missing on an older backend.

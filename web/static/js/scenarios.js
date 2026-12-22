@@ -29,6 +29,8 @@ function paramControl(param, connector) {
     return h('input', { type: 'number', step: 1, min: param.min, max: param.max, value: String(value ?? '') });
 }
 
+const label = (param) => (param.name === 'connectorId' && param.min === 0 ? 'Conector (0 = todos)' : PARAMS[param.name] || param.name);
+
 function card(ctx, scenario) {
     const [title, description] = TEXT[scenario.name] || [scenario.name, scenario.description || ''];
     const report = feedback();
@@ -36,14 +38,14 @@ function card(ctx, scenario) {
     const run = h('button', { type: 'submit', class: 'btn', text: title });
     const form = h('form', { class: 'scenario', novalidate: true },
         h('div', { class: 'scenario-text' }, run, h('p', { class: 'hint', text: description })),
-        h('div', { class: 'scenario-params' }, controls.map(({ param, input }) => field(PARAMS[param.name] || param.name, input))),
+        h('div', { class: 'scenario-params' }, controls.map(({ param, input }) => field(label(param), input))),
         report.node);
 
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
         const invalid = controls.find(({ input }) => !input.validity.valid);
         if (invalid) {
-            report.fail({ message: `${PARAMS[invalid.param.name] || invalid.param.name}: ${invalid.input.validationMessage}` });
+            report.fail({ message: `${label(invalid.param)}: ${invalid.input.validationMessage}` });
             invalid.input.focus();
             return;
         }
