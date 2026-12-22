@@ -155,6 +155,11 @@ curl -sH "$AUTH" -X POST $SIM/chargers/SIM001/connectors/1/plug
 curl -sH "$AUTH" $SIM/chargers/SIM001/connectors/1/fault -d '{"errorCode":"GroundFailure"}'
 ```
 
+Actions that do not fit the connector's state are refused and change nothing.
+`stop` and `set-status` to `Finishing` without a transaction answer `409
+NO_ACTIVE_TRANSACTION`; `available` and `unavailable` while a transaction is
+open answer `409 TRANSACTION_ACTIVE`; the other refusals are `400`.
+
 ### How a charge evolves
 
 `GET` and `PUT /chargers/{id}/connectors/{n}/charging`. Only the fields sent

@@ -26,6 +26,13 @@ var (
 	LegacyMeterPeriod = 10 * time.Second
 )
 
+var (
+	// ErrNoTransaction refuses an action that needs a running transaction.
+	ErrNoTransaction = errors.New("no active transaction on this connector")
+	// ErrTransactionActive refuses an action that would orphan a transaction.
+	ErrTransactionActive = errors.New("a transaction is active on this connector")
+)
+
 // ChargerPoint represents an OCPP 1.6 connector with full state support.
 //
 // Every method is safe for concurrent use. Code running next to a charge must
@@ -52,6 +59,7 @@ type ChargerPoint struct {
 	behavior       func() ChargingBehaviorSettings
 	stalledUntil   time.Time
 	stopReason     string
+	stopSent       bool
 	profileChanged chan struct{}
 	session        uint64
 	stop           chan struct{}
@@ -230,6 +238,7 @@ func (point *ChargerPoint) setTransactionLocked(transactionId int) error {
 	}
 
 	point.CurrentTransaction = transactionId
+	point.stopSent = false
 	return nil
 }
 
@@ -241,6 +250,7 @@ func (point *ChargerPoint) RemoveCurrentTransaction() error {
 
 func (point *ChargerPoint) removeTransactionLocked() {
 	point.CurrentTransaction = 0
+	point.stopSent = false
 	point.MeterValue = 0
 	point.MeterQueue = nil
 }
@@ -512,6 +522,9 @@ func (point *ChargerPoint) finishAfter(delay time.Duration, session uint64, stop
 
 func (point *ChargerPoint) StopTransaction() error {
 	defer point.lock()()
+	if point.CurrentTransaction == 0 {
+		return ErrNoTransaction
+	}
 	point.finishLocked()
 	return nil
 }
@@ -588,9 +601,23 @@ func (point *ChargerPoint) CancelReservation() error {
 	return nil
 }
 
+// MarkStopSent records that the CSMS was told the transaction ended.
+func (point *ChargerPoint) MarkStopSent() {
+	defer point.lock()()
+	point.stopSent = true
+}
+
+// openTransactionLocked reports a transaction the CSMS still believes in.
+func (point *ChargerPoint) openTransactionLocked() bool {
+	return point.CurrentTransaction != 0 && !point.stopSent
+}
+
 // SetUnavailable sets the connector to unavailable
 func (point *ChargerPoint) SetUnavailable() error {
 	defer point.lock()()
+	if point.openTransactionLocked() {
+		return ErrTransactionActive
+	}
 	if point.Status == StatusCharging {
 		return errors.New("cannot set unavailable while charging")
 	}
@@ -602,13 +629,15 @@ func (point *ChargerPoint) SetUnavailable() error {
 // SetAvailable sets the connector back to available
 func (point *ChargerPoint) SetAvailable() error {
 	defer point.lock()()
-	if point.Status == StatusCharging || point.Status == StatusPreparing {
+	if point.openTransactionLocked() {
+		return ErrTransactionActive
+	}
+	// Preparing without a transaction is only waiting, and may be given up.
+	if point.Status == StatusCharging {
 		return errors.New("cannot set available during active session")
 	}
 
-	point.Status = StatusAvailable
-	point.ErrorCode = ErrorNoError
-	point.ErrorInfo = ""
+	point.setStatusLocked(StatusAvailable)
 	return nil
 }
 

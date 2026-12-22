@@ -1069,6 +1069,7 @@ func (service *ChargerStationService) ManualSendStopTransaction(connectorId int)
 	}
 
 	service.sendStop(connectorId, snapshot.CurrentTransaction, snapshot.MeterValue, point.StopReason())
+	point.MarkStopSent()
 	fmt.Printf("[MANUAL] Sent StopTransaction for connector %d, transaction %d\n", connectorId, snapshot.CurrentTransaction)
 	return nil
 }

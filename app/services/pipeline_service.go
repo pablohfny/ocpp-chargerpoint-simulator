@@ -156,8 +156,11 @@ func (s *PipelineService) perform(action entities.PipelineActionID) error {
 			return point.SetFault(entities.ErrorEVCommunicationError, "falha injetada pelo cockpit", "")
 		}, "falha injetada no conector")
 	case entities.ActionStopLocal:
-		s.run.StopRequested = true
-		return s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.StopTransaction() }, "StopTransaction enviado pelo carregador")
+		err := s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.StopTransaction() }, "StopTransaction enviado pelo carregador")
+		if err == nil {
+			s.run.StopRequested = true
+		}
+		return err
 
 	case entities.ActionStartLocal:
 		return s.startLocal()
