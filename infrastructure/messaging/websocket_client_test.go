@@ -380,3 +380,34 @@ func TestPasswordNeedsTLSOffLoopback(t *testing.T) {
 		}
 	}
 }
+
+func TestSuspendDropsAndComesBack(t *testing.T) {
+	csms := newFakeCSMS(t)
+	client := newTestClient(t, csms, nil)
+	<-client.Connect()
+	first := reader(csms.accept(t))
+
+	started := time.Now()
+	client.Suspend(300 * time.Millisecond)
+
+	select {
+	case _, open := <-first:
+		if open {
+			t.Fatal("unexpected frame")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the socket stayed open")
+	}
+	if state := client.State(); state.Status != StatusDisconnected {
+		t.Errorf("state while offline = %+v", state)
+	}
+	csms.accept(t)
+	if offline := time.Since(started); offline < 300*time.Millisecond {
+		t.Errorf("came back after %v", offline)
+	}
+
+	// Connect ends the wait early.
+	client.Suspend(time.Hour)
+	client.Connect()
+	csms.accept(t)
+}

@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"encoding/json"
+	"errors"
 	"sync"
 )
 
@@ -16,7 +17,15 @@ const (
 const (
 	hubRingSize         = 2000
 	hubSubscriberBuffer = 256
+
+	// MaxSubscribers caps the event streams of the whole process.
+	MaxSubscribers = 64
+	// MaxSubscribersPerCharger caps the streams of one charger.
+	MaxSubscribersPerCharger = 16
 )
+
+// ErrTooManySubscribers is returned when a cap is reached.
+var ErrTooManySubscribers = errors.New("too many event subscribers")
 
 // Event is one entry of the fleet event stream.
 type Event struct {
@@ -78,9 +87,19 @@ func (h *Hub) Publish(eventType, chargerID string, data any) {
 // set it also returns the buffered events after lastEventID. An id from the
 // future means the process restarted, so everything buffered is replayed.
 // The channel is closed when the subscriber falls behind.
-func (h *Hub) Subscribe(chargerID string, lastEventID int64, resume bool) ([]Event, <-chan Event, func()) {
+func (h *Hub) Subscribe(chargerID string, lastEventID int64, resume bool) ([]Event, <-chan Event, func(), error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+
+	scoped := 0
+	for sub := range h.subscribers {
+		if chargerID != "" && sub.chargerID == chargerID {
+			scoped++
+		}
+	}
+	if len(h.subscribers) >= MaxSubscribers || scoped >= MaxSubscribersPerCharger {
+		return nil, nil, nil, ErrTooManySubscribers
+	}
 
 	var replay []Event
 	if resume {
@@ -105,5 +124,5 @@ func (h *Hub) Subscribe(chargerID string, lastEventID int64, resume bool) ([]Eve
 			close(sub.events)
 		}
 	}
-	return replay, sub.events, cancel
+	return replay, sub.events, cancel, nil
 }

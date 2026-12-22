@@ -101,9 +101,9 @@ func (f *Fleet) Start() error {
 
 	for _, definition := range definitions {
 		isDefault := definition.ID == f.options.DefaultID
-		// A former default charger goes away when CLIENT_ID changes.
+		// A former default charger stays, as an ordinary one.
 		if definition.Default && !isDefault {
-			continue
+			fmt.Printf("Charger %s is no longer the default charger; it is kept\n", definition.ID)
 		}
 		definition.Default = isDefault
 		if definition.ID == "" || definition.Connectors < 1 || definition.Connectors > MaxConnectors {
@@ -313,6 +313,17 @@ func (f *Fleet) SetSimulation(id string, settings entities.SimulationSnapshot) (
 	}
 	charger.service.GetSimulationService().GetSettings().Apply(settings)
 	return charger, nil
+}
+
+// PersistSimulation saves the settings a charger is running with.
+func (f *Fleet) PersistSimulation(id string) error {
+	charger, err := f.Get(id)
+	if err != nil {
+		return err
+	}
+	settings := charger.service.GetSimulationService().GetSettings().Snapshot()
+	_, err = f.update(id, func(d *entities.ChargerDefinition) { d.Simulation = &settings })
+	return err
 }
 
 // SetCharging merges and persists one connector's charging profile.

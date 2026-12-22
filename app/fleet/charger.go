@@ -41,6 +41,7 @@ type Charger struct {
 	lastActivity time.Time
 	// actions maps the unique ids of open calls to their action.
 	actions map[string]string
+	faults  faults
 }
 
 // ConnectorView is one connector as the fleet API shows it.
@@ -412,6 +413,7 @@ func (c *Charger) watch() {
 		case <-c.done:
 			return
 		case <-ticker.C:
+			c.fireDrop()
 			current, err := json.Marshal(c.View())
 			if err != nil || bytes.Equal(current, last) {
 				continue

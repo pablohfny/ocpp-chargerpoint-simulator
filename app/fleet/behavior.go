@@ -33,6 +33,34 @@ func (c *Charger) shape(call entities.Message) (time.Duration, bool) {
 // misbehave applies error injection to an inbound call. It reports whether the
 // call was consumed and must not be executed.
 func (c *Charger) misbehave(call entities.Message) bool {
+	remote := call.Action == "RemoteStartTransaction" || call.Action == "RemoteStopTransaction"
+
+	c.mu.Lock()
+	ignore := c.faults.ignore.take(call.Action)
+	reject := !ignore && remote && c.faults.reject.take(call.Action)
+	var delay time.Duration
+	if !ignore && !reject && c.faults.slow.take(call.Action) {
+		delay = c.faults.slow.delay
+	}
+	c.mu.Unlock()
+
+	switch {
+	case ignore:
+		return true
+	case reject:
+		c.reply(entities.Message{Type: entities.MessageTypeCallResult, ID: call.ID, Payload: map[string]any{"status": "Rejected"}})
+		return true
+	case delay > 0:
+		go func() {
+			select {
+			case <-time.After(delay):
+				c.service.ProcessCall(call)
+			case <-c.done:
+			}
+		}()
+		return true
+	}
+
 	injected := c.service.GetSimulationService().GetInjectedError()
 	switch injected {
 	case "":
