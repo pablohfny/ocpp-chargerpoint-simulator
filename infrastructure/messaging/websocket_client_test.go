@@ -294,6 +294,17 @@ func TestDisconnectStopsRetrying(t *testing.T) {
 	}
 }
 
+func TestCloseIsFinal(t *testing.T) {
+	csms := newFakeCSMS(t)
+	client := newTestClient(t, csms, nil)
+
+	client.Close()
+
+	if err := <-client.Connect(); !errors.Is(err, ErrNotConnected) || client.State().Status != StatusDisconnected {
+		t.Errorf("a closed client must stay down: %v %+v", err, client.State())
+	}
+}
+
 func TestTransactionMessagesSurviveOffline(t *testing.T) {
 	csms := newFakeCSMS(t)
 	client := newTestClient(t, csms, nil)

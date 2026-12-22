@@ -423,7 +423,7 @@ func (c *Charger) watch() {
 // goroutine of this charger.
 func (c *Charger) Close() {
 	c.closing.Do(func() {
-		c.client.Disconnect()
+		c.client.Close()
 		close(c.done)
 		c.service.Close()
 		c.workers.Wait()

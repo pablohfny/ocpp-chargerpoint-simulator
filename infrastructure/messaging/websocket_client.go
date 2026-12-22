@@ -100,6 +100,7 @@ type Client struct {
 	queue     []entities.Message
 	queueWake chan struct{}
 	pending   *pendingCall
+	closed    bool
 
 	// writeMu serializes data frames on the socket.
 	writeMu sync.Mutex
@@ -157,6 +158,10 @@ func (client *Client) Connect() <-chan error {
 
 	client.mu.Lock()
 	defer client.mu.Unlock()
+	if client.closed {
+		first <- ErrNotConnected
+		return first
+	}
 	if client.cancel != nil {
 		if client.state.Status == StatusConnected {
 			first <- nil
@@ -199,6 +204,14 @@ func (client *Client) Disconnect() {
 	client.mu.Lock()
 	client.state = State{Status: StatusDisconnected}
 	client.mu.Unlock()
+}
+
+// Close disconnects for good; later Connect calls do nothing.
+func (client *Client) Close() {
+	client.mu.Lock()
+	client.closed = true
+	client.mu.Unlock()
+	client.Disconnect()
 }
 
 // Send queues a call, or writes a result or error right away: answers must not

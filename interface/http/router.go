@@ -300,7 +300,9 @@ func registerStatic(router *chi.Mux, protect func(http.Handler) http.Handler) {
 	router.Method(http.MethodGet, "/simple", protect(redirectTo("/#carregador")))
 	router.Method(http.MethodGet, "/ocpi", protect(redirectTo("/#parceiros")))
 
-	router.Method(http.MethodGet, "/*", protect(revalidate(http.FileServer(http.Dir(staticPath)))))
+	files := protect(revalidate(http.FileServer(http.Dir(staticPath))))
+	router.Method(http.MethodGet, "/*", files)
+	router.Method(http.MethodHead, "/*", files)
 }
 
 // revalidate forbids the browser from reusing a cached asset without asking.
