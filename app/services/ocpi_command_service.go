@@ -19,11 +19,11 @@ import (
 type OCPICommandService struct {
 	partners *OCPIPartnerService
 	events   *OCPIEventService
-	client   abstracts.OCPICommandClient
+	client   abstracts.OCPIClient
 }
 
 // NewOCPICommandService creates the command sender.
-func NewOCPICommandService(partners *OCPIPartnerService, events *OCPIEventService, client abstracts.OCPICommandClient) *OCPICommandService {
+func NewOCPICommandService(partners *OCPIPartnerService, events *OCPIEventService, client abstracts.OCPIClient) *OCPICommandService {
 	return &OCPICommandService{partners: partners, events: events, client: client}
 }
 
@@ -124,6 +124,10 @@ func (s *OCPICommandService) dispatch(
 	authToken string,
 ) (*CommandDispatchResult, error) {
 	targetURL := factories.BuildCommandURL(partner, commandType)
+	// After a handshake the platform says where commands go.
+	if discovered, ok := partner.Handshake.Endpoint("commands", "RECEIVER"); ok {
+		targetURL = strings.TrimRight(discovered, "/") + "/" + commandType
+	}
 	responseURL := factories.BuildResponseURL(partner, commandType, commandUID)
 
 	body, err := json.Marshal(payload)
@@ -154,7 +158,9 @@ func (s *OCPICommandService) dispatch(
 		SessionID:   sessionID,
 	}
 
-	response, err := s.client.PostCommand(targetURL, authToken, payload)
+	request := ocpiRequest(*partner, "POST", targetURL, authToken)
+	request.Body = payload
+	response, err := s.client.Do(request)
 	if err != nil {
 		event.Error = err.Error()
 		recorded := s.events.Record(event)

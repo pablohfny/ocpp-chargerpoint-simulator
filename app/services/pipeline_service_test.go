@@ -22,10 +22,10 @@ type mockPipelineCommandClient struct {
 	err  error
 }
 
-func (c *mockPipelineCommandClient) PostCommand(url, token string, payload interface{}) (*abstracts.OCPICommandResponse, error) {
-	c.lastURL = url
-	c.lastToken = token
-	c.lastPayload = payload
+func (c *mockPipelineCommandClient) Do(request abstracts.OCPIRequest) (*abstracts.OCPIResponse, error) {
+	c.lastURL = request.URL
+	c.lastToken = request.Token
+	c.lastPayload = request.Body
 	if c.err != nil {
 		return nil, c.err
 	}
@@ -39,7 +39,7 @@ func (c *mockPipelineCommandClient) PostCommand(url, token string, payload inter
 	if body == nil {
 		body = []byte(`{"status_code":1000}`)
 	}
-	return &abstracts.OCPICommandResponse{StatusCode: status, Body: body}, nil
+	return &abstracts.OCPIResponse{StatusCode: status, Body: body}, nil
 }
 
 type pipelineTestEnv struct {

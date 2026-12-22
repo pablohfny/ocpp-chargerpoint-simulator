@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"EV-Client-Simulator/app/domain/entities"
 	"EV-Client-Simulator/app/services"
@@ -49,7 +50,11 @@ func (h *OCPIPartnerHandler) defaults() dto.OCPIDefaultsResponse {
 
 // ListPartners returns every partner profile.
 func (h *OCPIPartnerHandler) ListPartners(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.partners.List())
+	partners := h.partners.List()
+	for i := range partners {
+		partners[i] = partners[i].Masked()
+	}
+	writeJSON(w, http.StatusOK, partners)
 }
 
 // GetPartner returns a single partner profile.
@@ -59,7 +64,23 @@ func (h *OCPIPartnerHandler) GetPartner(w http.ResponseWriter, r *http.Request) 
 		writePartnerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, partner)
+	writeJSON(w, http.StatusOK, partner.Masked())
+}
+
+// RevealTokens returns the tokens in full. It is a POST so the origin check
+// applies to it.
+func (h *OCPIPartnerHandler) RevealTokens(w http.ResponseWriter, r *http.Request) {
+	partner, err := h.partners.Get(chi.URLParam(r, "slug"))
+	if err != nil {
+		writePartnerError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{
+		"slug":          partner.Slug,
+		"tokenToCallUs": partner.TokenToCallUs,
+		"tokenExpected": partner.TokenExpected,
+	})
 }
 
 // CreatePartner stores a new partner profile.
@@ -72,12 +93,27 @@ func (h *OCPIPartnerHandler) CreatePartner(w http.ResponseWriter, r *http.Reques
 
 	h.applyDefaults(&partner)
 
+	if entities.IsMaskedToken(partner.TokenToCallUs) || entities.IsMaskedToken(partner.TokenExpected) {
+		writeError(w, http.StatusBadRequest, "INVALID_PARTNER", "tokens must be the real values, not the masked ones")
+		return
+	}
+	// The registration flow replaces it, so it need not be chosen up front.
+	if partner.TokenExpected == "" {
+		token, err := services.NewOCPIToken()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "internal error")
+			return
+		}
+		partner.TokenExpected = token
+	}
+	partner.Handshake = nil
+
 	created, err := h.partners.Create(partner)
 	if err != nil {
 		writePartnerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, created)
+	writeJSON(w, http.StatusCreated, created.Masked())
 }
 
 // UpdatePartner replaces an existing partner profile.
@@ -90,12 +126,31 @@ func (h *OCPIPartnerHandler) UpdatePartner(w http.ResponseWriter, r *http.Reques
 
 	h.applyDefaults(&partner)
 
+	existing, err := h.partners.Get(chi.URLParam(r, "slug"))
+	if err != nil {
+		writePartnerError(w, err)
+		return
+	}
+	// An empty or masked token keeps the stored one, so a form can be saved
+	// without revealing anything.
+	keep := func(sent *string, stored string) {
+		if *sent == "" || entities.IsMaskedToken(*sent) {
+			*sent = stored
+		}
+	}
+	keep(&partner.TokenToCallUs, existing.TokenToCallUs)
+	keep(&partner.TokenExpected, existing.TokenExpected)
+	partner.Handshake = nil
+	if strings.TrimRight(partner.OCPIBaseURL, "/") == existing.OCPIBaseURL {
+		partner.Handshake = existing.Handshake
+	}
+
 	updated, err := h.partners.Update(chi.URLParam(r, "slug"), partner)
 	if err != nil {
 		writePartnerError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, updated.Masked())
 }
 
 // DeletePartner removes a partner profile.

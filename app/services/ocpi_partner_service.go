@@ -20,6 +20,9 @@ type OCPIPartnerService struct {
 	mu       sync.RWMutex
 	partners map[string]entities.OCPIPartner
 	store    *persistence.OCPIPartnerStore
+	// pending holds the token of a registration still in flight.
+	pending map[string]string
+	saving  sync.Mutex
 }
 
 // NewOCPIPartnerService creates a partner service backed by the given store.
@@ -27,6 +30,7 @@ func NewOCPIPartnerService(store *persistence.OCPIPartnerStore) *OCPIPartnerServ
 	return &OCPIPartnerService{
 		partners: make(map[string]entities.OCPIPartner),
 		store:    store,
+		pending:  make(map[string]string),
 	}
 }
 
@@ -130,8 +134,49 @@ func (s *OCPIPartnerService) Delete(slug string) error {
 	return s.persist()
 }
 
+// Mutate changes a stored profile and persists it.
+func (s *OCPIPartnerService) Mutate(slug string, change func(*entities.OCPIPartner)) (entities.OCPIPartner, error) {
+	s.mu.Lock()
+	partner, ok := s.partners[slug]
+	if !ok {
+		s.mu.Unlock()
+		return entities.OCPIPartner{}, ErrPartnerNotFound
+	}
+	change(&partner)
+	s.partners[slug] = partner
+	s.mu.Unlock()
+
+	return partner, s.persist()
+}
+
+// SetPendingToken lets the platform use a token before registration finishes.
+// An empty token ends that.
+func (s *OCPIPartnerService) SetPendingToken(slug, token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if token == "" {
+		delete(s.pending, slug)
+		return
+	}
+	s.pending[slug] = token
+}
+
+// Authorizes reports whether a header is valid for the partner right now.
+func (s *OCPIPartnerService) Authorizes(slug, header string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	partner, ok := s.partners[slug]
+	if !ok {
+		return false
+	}
+	return partner.MatchesAuthorization(header) || entities.MatchesOCPIToken(header, s.pending[slug])
+}
+
 // persist writes the current profiles to disk.
 func (s *OCPIPartnerService) persist() error {
+	// Two saves must not land out of order.
+	s.saving.Lock()
+	defer s.saving.Unlock()
 	if s.store == nil {
 		return nil
 	}

@@ -23,21 +23,21 @@ type mockCommandClient struct {
 	lastURL     string
 	lastToken   string
 	lastPayload interface{}
-	response    *abstracts.OCPICommandResponse
+	response    *abstracts.OCPIResponse
 	err         error
 }
 
-func (c *mockCommandClient) PostCommand(url, token string, payload interface{}) (*abstracts.OCPICommandResponse, error) {
-	c.lastURL = url
-	c.lastToken = token
-	c.lastPayload = payload
+func (c *mockCommandClient) Do(request abstracts.OCPIRequest) (*abstracts.OCPIResponse, error) {
+	c.lastURL = request.URL
+	c.lastToken = request.Token
+	c.lastPayload = request.Body
 	if c.err != nil {
 		return nil, c.err
 	}
 	if c.response != nil {
 		return c.response, nil
 	}
-	return &abstracts.OCPICommandResponse{StatusCode: 200, Body: []byte(`{"status_code":1000}`)}, nil
+	return &abstracts.OCPIResponse{StatusCode: 200, Body: []byte(`{"status_code":1000}`)}, nil
 }
 
 type ocpiTestEnv struct {

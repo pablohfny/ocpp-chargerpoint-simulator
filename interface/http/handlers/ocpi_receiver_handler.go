@@ -59,7 +59,7 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 		return
 	}
 
-	authorized := partner.MatchesAuthorization(r.Header.Get("Authorization"))
+	authorized := h.partners.Authorizes(partner.Slug, r.Header.Get("Authorization"))
 	if !authorized && h.limiter != nil && h.limiter.Blocked(r) {
 		writeOCPI(w, http.StatusTooManyRequests, nil, entities.OCPIStatusInvalidParameters, "Too many failed attempts")
 		return
