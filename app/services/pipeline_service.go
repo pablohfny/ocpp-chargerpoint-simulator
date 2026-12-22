@@ -217,12 +217,12 @@ func (s *PipelineService) startLocal() error {
 		return err
 	}
 	s.station.TriggerStatusNotification(s.context.OCPPConnectorID)
+	// StartTransaction follows on its own once the Authorize is accepted.
 	s.station.SendAuthorize(s.context.OCPPConnectorID, pipelineLocalIdTag)
-	s.station.SendStartTransaction(s.context.OCPPConnectorID, pipelineLocalIdTag, point.Snapshot().MeterValue)
 
 	s.run.Variant = entities.ActionStartLocal
 	s.run.StartDispatched = true
-	s.run.Note = "START local disparado (Authorize + StartTransaction)"
+	s.run.Note = "START local disparado (Authorize; o StartTransaction segue o aceite)"
 	return nil
 }
 
