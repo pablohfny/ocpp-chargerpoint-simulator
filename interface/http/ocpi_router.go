@@ -19,6 +19,8 @@ type OCPIDependencies struct {
 	Settings *services.AppSettingsService
 	// BasicAuth wraps the control API. Nil means no authentication.
 	BasicAuth func(http.Handler) http.Handler
+	// Limiter throttles wrong receiver tokens. Nil disables it.
+	Limiter handlers.AttemptLimiter
 }
 
 // RegisterOCPIRoutes registers the partner control API and the partner
@@ -29,9 +31,10 @@ type OCPIDependencies struct {
 // the partner's OCPI `Token` credential instead.
 func RegisterOCPIRoutes(router *chi.Mux, deps OCPIDependencies) {
 	partnerHandler := handlers.NewOCPIPartnerHandler(deps.Partners, deps.Events, deps.Commands, deps.Settings)
-	receiverHandler := handlers.NewOCPIReceiverHandler(deps.Partners, deps.Events)
+	receiverHandler := handlers.NewOCPIReceiverHandler(deps.Partners, deps.Events, deps.Limiter)
 
 	router.Route("/ocpi/api", func(r chi.Router) {
+		r.Use(limitBody)
 		if deps.BasicAuth != nil {
 			r.Use(deps.BasicAuth)
 		}

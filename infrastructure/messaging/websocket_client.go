@@ -1,333 +1,599 @@
+// Package messaging is the OCPP-J 1.6 transport of one virtual charger.
 package messaging
 
 import (
-	"EV-Client-Simulator/app/domain/entities"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"net/url"
+	"math/rand/v2"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
+
+	"EV-Client-Simulator/app/domain/entities"
 
 	"github.com/gorilla/websocket"
 )
 
-type WebSocketClient struct {
-	Id              string
-	conn            *websocket.Conn
-	mu              *sync.Mutex
-	expectedMessage string
-	serverAddr      string
-	isConnected     bool
-	stopReconnect   chan struct{}
-	stopped         bool
-}
+// Subprotocol is the OCPP-J 1.6 WebSocket subprotocol.
+const Subprotocol = "ocpp1.6"
 
-func NewWebsocketClient(serverAddr string, clientId string) (*WebSocketClient, error) {
-	schemes := []string{"wss", "ws"}
-	var lastErr error
+const (
+	// DefaultCallTimeout is how long one of our calls waits for its answer.
+	DefaultCallTimeout = 30 * time.Second
+	// DefaultPingInterval is the WebSocket keepalive period.
+	DefaultPingInterval = 30 * time.Second
 
-	for _, scheme := range schemes {
-		u := url.URL{Scheme: scheme, Host: serverAddr, Path: clientId}
-		fmt.Printf("Attempting to connect to %s\n", u.String())
-
-		// Create a dialer with timeout
-		dialer := &websocket.Dialer{
-			Proxy:            websocket.DefaultDialer.Proxy,
-			HandshakeTimeout: 10 * time.Second,
-		}
-
-		conn, resp, err := dialer.Dial(u.String(), nil)
-
-		if err == nil {
-			fmt.Printf("Client %s Connected using %s\n", clientId, scheme)
-			return &WebSocketClient{
-				Id:            clientId,
-				conn:          conn,
-				mu:            &sync.Mutex{},
-				serverAddr:    serverAddr,
-				isConnected:   true,
-				stopReconnect: make(chan struct{}),
-			}, nil
-		}
-
-		lastErr = err
-		var statusCode int
-		if resp != nil {
-			statusCode = resp.StatusCode
-			fmt.Printf("Handshake failed with status: %d for %s\n", statusCode, u.String())
-		}
-		fmt.Printf("Connection attempt failed for %s: %v\n", u.String(), err)
-	}
-
-	return nil, fmt.Errorf("client %s failed to connect: %v", clientId, lastErr)
-}
-
-func NewWebsocketClientBatch(serverAddr string, numClients int, messagesChannel chan entities.Message) {
-	const batchSize = 100
-	var wg sync.WaitGroup
-	wg.Add(numClients)
-
-	for batchStart := 0; batchStart < numClients; batchStart += batchSize {
-		batchEnd := batchStart + batchSize
-
-		if batchEnd > numClients {
-			batchEnd = numClients
-		}
-		for i := batchStart; i < batchEnd; i++ {
-			go func(clientID int) {
-				defer wg.Done()
-
-				client, err := NewWebsocketClient(serverAddr, fmt.Sprintf("%d", clientID))
-
-				if err != nil {
-					fmt.Printf("Failed to create client %d: %v\n", clientID, err)
-					return
-				}
-
-				client.Listen(messagesChannel)
-			}(i)
-		}
-	}
-
-	wg.Wait()
-}
-
-func (client *WebSocketClient) GetId() string {
-	return client.Id
-}
-
-func (client *WebSocketClient) GetConn() any {
-	return client.conn
-}
-
-func (client *WebSocketClient) Listen(messagesChannel chan entities.Message) {
-	// The listener binds to the connection it was started with. A disconnect or
-	// a manual reconnect retires that pair, so a goroutine left over from an
-	// older socket cannot claim the new one.
-	client.mu.Lock()
-	conn := client.conn
-	stop := client.stopReconnect
-	client.mu.Unlock()
-
-	defer func() {
-		select {
-		case <-stop:
-			return
-		default:
-		}
-
-		client.isConnected = false
-		client.reconnect(messagesChannel)
-	}()
-
-	for {
-		select {
-		case <-stop:
-			return
-		default:
-			_, rawMessage, err := conn.ReadMessage()
-
-			if err != nil {
-				fmt.Printf("Client %s: error reading message: %v\n", client.Id, err)
-				return // Trigger reconnect via defer
-			}
-
-			message, err := entities.New(rawMessage)
-
-			if err != nil {
-				fmt.Printf("Client %s: Failed to parse message: %v\n", client.Id, err)
-				continue
-			}
-
-			if client.expectedMessage == message.ID {
-				client.expectedMessage = ""
-			}
-
-			messagesChannel <- message
-		}
-	}
-}
-
-// Reconnect backoff bounds; variables so tests can shrink them.
-var (
-	reconnectInitialBackoff = 500 * time.Millisecond
-	reconnectMaxBackoff     = 30 * time.Second
+	writeTimeout  = 10 * time.Second
+	maxFrameBytes = 1 << 20
+	maxQueuedCall = 1000
+	// stableSession is how long a connection must last to reset the backoff.
+	stableSession = 10 * time.Second
 )
 
-// nextReconnectBackoff grows the wait by 1.5x, capped at maxBackoff.
-func nextReconnectBackoff(current time.Duration, maxBackoff time.Duration) time.Duration {
-	next := time.Duration(float64(current) * 1.5)
-	if next > maxBackoff {
-		return maxBackoff
-	}
-	return next
+// Connection states.
+const (
+	StatusDisconnected = "disconnected"
+	StatusConnecting   = "connecting"
+	StatusConnected    = "connected"
+)
+
+var (
+	// ErrNotConnected is returned for messages that cannot wait for a link.
+	ErrNotConnected = errors.New("not connected")
+	// ErrCallTimeout reports a call the server never answered.
+	ErrCallTimeout = errors.New("call timed out")
+)
+
+// State is the observable state of the link.
+type State struct {
+	Status    string `json:"status"`
+	LastError string `json:"lastError,omitempty"`
+	// Attempts counts dials since the last established connection.
+	Attempts int `json:"reconnectAttempts"`
 }
 
-// reconnect retries until the server is back or the client is disconnected.
-// It never gives up on its own: a simulator that stops retrying stays offline
-// for good after a server redeploy (dev `virtual`, 02/12/2026).
-func (client *WebSocketClient) reconnect(messagesChannel chan entities.Message) {
+// Hooks are the callbacks into the charger. They must not call Disconnect.
+type Hooks struct {
+	// Receive gets every inbound message in order, with the frame as received.
+	// ctx ends with the connection.
+	Receive func(ctx context.Context, message entities.Message, raw []byte)
+	// Sent gets every message written to the socket.
+	Sent func(message entities.Message, raw []byte)
+	// OnConnect returns the calls that must be sent first on a new connection.
+	OnConnect func() []entities.Message
+	// CallFailed is told about calls that will never be answered.
+	CallFailed func(call entities.Message, err error)
+}
+
+// Options configure a Client.
+type Options struct {
+	ChargerID      string
+	ServerAddr     string
+	Password       string
+	AllowPlaintext bool
+	CallTimeout    time.Duration
+	PingInterval   time.Duration
+	InitialBackoff time.Duration
+	MaxBackoff     time.Duration
+	Hooks          Hooks
+}
+
+type pendingCall struct {
+	id     string
+	answer chan struct{}
+}
+
+// Client keeps one charger connected to the CSMS. It allows one outstanding
+// call at a time, as OCPP-J requires, and queues the rest.
+type Client struct {
+	options Options
+
+	mu        sync.Mutex
+	state     State
+	conn      *websocket.Conn
+	cancel    context.CancelFunc
+	stopped   chan struct{}
+	queue     []entities.Message
+	queueWake chan struct{}
+	pending   *pendingCall
+
+	// writeMu serializes data frames on the socket.
+	writeMu sync.Mutex
+	// lifecycle serializes Connect and Disconnect.
+	lifecycle sync.Mutex
+}
+
+// NewClient builds a disconnected client.
+func NewClient(options Options) *Client {
+	if options.CallTimeout <= 0 {
+		options.CallTimeout = DefaultCallTimeout
+	}
+	if options.PingInterval <= 0 {
+		options.PingInterval = DefaultPingInterval
+	}
+	if options.InitialBackoff <= 0 {
+		options.InitialBackoff = 500 * time.Millisecond
+	}
+	if options.MaxBackoff <= 0 {
+		options.MaxBackoff = 30 * time.Second
+	}
+	return &Client{
+		options:   options,
+		state:     State{Status: StatusDisconnected},
+		queueWake: make(chan struct{}, 1),
+	}
+}
+
+// State returns the current link state.
+func (client *Client) State() State {
 	client.mu.Lock()
-	stop := client.stopReconnect
+	defer client.mu.Unlock()
+	return client.state
+}
+
+// Connected reports whether the socket is up.
+func (client *Client) Connected() bool {
+	return client.State().Status == StatusConnected
+}
+
+// SetPassword changes the credential used by the next dial.
+func (client *Client) SetPassword(password string) {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	client.options.Password = password
+}
+
+// Connect starts the connection loop, which retries forever. It is a no-op when
+// the loop already runs. The returned channel reports the first dial.
+func (client *Client) Connect() <-chan error {
+	client.lifecycle.Lock()
+	defer client.lifecycle.Unlock()
+
+	first := make(chan error, 1)
+
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if client.cancel != nil {
+		if client.state.Status == StatusConnected {
+			first <- nil
+		} else {
+			first <- ErrNotConnected
+		}
+		return first
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	client.cancel = cancel
+	client.stopped = make(chan struct{})
+	client.state = State{Status: StatusConnecting}
+	go client.run(ctx, client.stopped, first)
+	return first
+}
+
+// Disconnect closes the socket and stops reconnecting. Queued transaction
+// messages are kept for the next connection.
+func (client *Client) Disconnect() {
+	client.lifecycle.Lock()
+	defer client.lifecycle.Unlock()
+
+	client.mu.Lock()
+	cancel, stopped, conn := client.cancel, client.stopped, client.conn
+	client.cancel = nil
 	client.mu.Unlock()
 
-	backoff := reconnectInitialBackoff
-
-	for attempt := 1; ; attempt++ {
-		select {
-		case <-stop:
-			return
-		default:
-		}
-
-		fmt.Printf("Client %s: Attempting to reconnect (attempt %d)...\n", client.Id, attempt)
-		if client.tryReconnect(messagesChannel) {
-			return
-		}
-
-		select {
-		case <-stop:
-			return
-		case <-time.After(backoff):
-		}
-		backoff = nextReconnectBackoff(backoff, reconnectMaxBackoff)
+	if cancel == nil {
+		return
 	}
+	cancel()
+	if conn != nil {
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		_ = conn.Close()
+	}
+	<-stopped
+
+	client.mu.Lock()
+	client.state = State{Status: StatusDisconnected}
+	client.mu.Unlock()
 }
 
-// tryReconnect dials once per scheme and resumes listening on success.
-func (client *WebSocketClient) tryReconnect(messagesChannel chan entities.Message) bool {
-	for _, scheme := range []string{"wss", "ws"} {
-		u := url.URL{Scheme: scheme, Host: client.serverAddr, Path: client.Id}
-		dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
-
-		conn, _, err := dialer.Dial(u.String(), nil)
-		if err != nil {
-			fmt.Printf("Client %s: Reconnection attempt failed for %s: %v\n", client.Id, u.String(), err)
-			continue
-		}
-
-		fmt.Printf("Client %s: Successfully reconnected using %s\n", client.Id, scheme)
-		client.mu.Lock()
-		client.conn = conn
-		client.isConnected = true
-		client.mu.Unlock()
-
-		go client.Listen(messagesChannel)
-		return true
+// Send queues a call, or writes a result or error right away: answers must not
+// wait behind our own calls.
+func (client *Client) Send(message entities.Message) error {
+	if message.Type != entities.MessageTypeCall {
+		return client.write(message)
 	}
 
+	client.mu.Lock()
+	connected := client.state.Status == StatusConnected
+	if !connected && !survivesOffline(message) {
+		client.mu.Unlock()
+		client.fail(message, ErrNotConnected)
+		return ErrNotConnected
+	}
+
+	var dropped []entities.Message
+	client.queue = append(client.queue, message)
+	for len(client.queue) > maxQueuedCall {
+		dropped = append(dropped, client.queue[0])
+		client.queue = client.queue[1:]
+	}
+	client.mu.Unlock()
+
+	for _, call := range dropped {
+		client.fail(call, errors.New("send queue full"))
+	}
+	client.wakeQueue()
+	return nil
+}
+
+// survivesOffline reports the transaction messages OCPP wants delivered late.
+func survivesOffline(message entities.Message) bool {
+	switch message.Action {
+	case "StartTransaction", "StopTransaction", "MeterValues":
+		return true
+	}
 	return false
 }
 
-func (client *WebSocketClient) Send(message entities.Message, expectResult bool) error {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-
-	if !client.isConnected {
-		return fmt.Errorf("client %s is not connected", client.Id)
+func (client *Client) wakeQueue() {
+	select {
+	case client.queueWake <- struct{}{}:
+	default:
 	}
+}
 
-	timeElapsed := 0 * time.Millisecond
-
-	for client.expectedMessage != "" && timeElapsed < 900*time.Millisecond {
-		sleepDuration := 300 * time.Millisecond
-		time.Sleep(sleepDuration)
-		timeElapsed += sleepDuration
+func (client *Client) fail(call entities.Message, err error) {
+	if client.options.Hooks.CallFailed != nil {
+		client.options.Hooks.CallFailed(call, err)
 	}
+}
 
-	rawMessage, err := message.ConvertToRawMessage()
-
+func (client *Client) write(message entities.Message) error {
+	raw, err := message.ConvertToRawMessage()
 	if err != nil {
 		return err
 	}
 
-	if err := client.conn.WriteMessage(websocket.TextMessage, rawMessage); err != nil {
-		client.isConnected = false
+	client.mu.Lock()
+	conn := client.conn
+	client.mu.Unlock()
+	if conn == nil {
+		return ErrNotConnected
+	}
+
+	client.writeMu.Lock()
+	defer client.writeMu.Unlock()
+	if err := conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+		_ = conn.Close()
 		return err
 	}
-
-	fmt.Printf("Sent Message: %v\n", message)
-
-	if expectResult {
-		client.expectedMessage = message.ID
+	// Logged before the write so the answer is never recorded ahead of it.
+	if client.options.Hooks.Sent != nil {
+		client.options.Hooks.Sent(message, raw)
 	}
-
+	if err := conn.WriteMessage(websocket.TextMessage, raw); err != nil {
+		_ = conn.Close() // the read loop notices and reconnects
+		return err
+	}
+	fmt.Printf("Charger %s: sent %s\n", client.options.ChargerID, describe(message))
 	return nil
 }
 
-func (client *WebSocketClient) SendPeriodically(message entities.Message, expectResult bool, interval time.Duration) error {
-	var err error
+// describe names a message without its payload, which may hold idTags or keys.
+func describe(message entities.Message) string {
+	switch message.Type {
+	case entities.MessageTypeCall:
+		return fmt.Sprintf("CALL %q %q", message.Action, message.ID)
+	case entities.MessageTypeCallResult:
+		return fmt.Sprintf("CALLRESULT %q", message.ID)
+	default:
+		return fmt.Sprintf("CALLERROR %q %q", message.ID, message.ErrorCode)
+	}
+}
 
-	go func() {
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+func (client *Client) run(ctx context.Context, stopped chan struct{}, first chan<- error) {
+	defer close(stopped)
 
-		for range ticker.C {
-			err := client.Send(message, expectResult)
-			if err != nil {
+	backoff := client.options.InitialBackoff
+	reported := false
+	report := func(err error) {
+		if !reported {
+			reported = true
+			first <- err
+		}
+	}
+	defer report(ErrNotConnected)
+
+	for attempt := 1; ctx.Err() == nil; attempt++ {
+		client.setState(ctx, State{Status: StatusConnecting, Attempts: attempt, LastError: client.State().LastError})
+
+		conn, err := client.dial(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
 				return
 			}
+			fmt.Printf("Charger %s: connection attempt %d failed: %v\n", client.options.ChargerID, attempt, err)
+			client.setState(ctx, State{Status: StatusDisconnected, Attempts: attempt, LastError: err.Error()})
+			report(err)
+		} else {
+			fmt.Printf("Charger %s: connected\n", client.options.ChargerID)
+			started := time.Now()
+			err = client.session(ctx, conn, func() { report(nil) })
+			if ctx.Err() != nil {
+				return
+			}
+			fmt.Printf("Charger %s: connection lost: %v\n", client.options.ChargerID, err)
+			client.setState(ctx, State{Status: StatusDisconnected, LastError: err.Error()})
+			if time.Since(started) >= stableSession {
+				backoff, attempt = client.options.InitialBackoff, 0
+			}
 		}
-	}()
 
+		// Half fixed, half random, so a restarted CSMS is not stampeded.
+		wait := backoff/2 + rand.N(backoff/2+1)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		backoff = min(time.Duration(float64(backoff)*1.5), client.options.MaxBackoff)
+	}
+}
+
+func (client *Client) setState(ctx context.Context, state State) {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if ctx.Err() == nil {
+		client.state = state
+	}
+}
+
+func (client *Client) dial(ctx context.Context) (*websocket.Conn, error) {
+	client.mu.Lock()
+	password := client.options.Password
+	client.mu.Unlock()
+
+	endpoint, err := ParseEndpoint(client.options.ServerAddr, client.options.ChargerID)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckPasswordTransport(endpoint, password, client.options.AllowPlaintext); err != nil {
+		return nil, err
+	}
+
+	header := http.Header{}
+	if password != "" {
+		credentials := base64.StdEncoding.EncodeToString([]byte(client.options.ChargerID + ":" + password))
+		header.Set("Authorization", "Basic "+credentials)
+	}
+
+	dialer := &websocket.Dialer{
+		Proxy:            http.ProxyFromEnvironment,
+		HandshakeTimeout: 10 * time.Second,
+		Subprotocols:     []string{Subprotocol},
+	}
+	conn, response, err := dialer.DialContext(ctx, endpoint.String(), header)
+	if err != nil {
+		// The error is rebuilt so no URL or header can leak into logs.
+		if response != nil {
+			return nil, fmt.Errorf("handshake failed with HTTP status %d", response.StatusCode)
+		}
+		message := err.Error()
+		if endpoint.RawQuery != "" {
+			message = strings.ReplaceAll(message, endpoint.RawQuery, "REDACTED")
+		}
+		return nil, errors.New(message)
+	}
+	if selected := conn.Subprotocol(); selected != "" && selected != Subprotocol {
+		_ = conn.Close()
+		return nil, fmt.Errorf("server selected subprotocol %q instead of %s", selected, Subprotocol)
+	}
+	return conn, nil
+}
+
+// session runs one established connection until it breaks.
+func (client *Client) session(parent context.Context, conn *websocket.Conn, ready func()) error {
+	ctx, cancel := context.WithCancel(parent)
+	var workers sync.WaitGroup
+
+	var opening []entities.Message
+	if client.options.Hooks.OnConnect != nil {
+		opening = client.options.Hooks.OnConnect()
+	}
+
+	client.mu.Lock()
+	if parent.Err() != nil {
+		client.mu.Unlock()
+		cancel()
+		_ = conn.Close()
+		return parent.Err()
+	}
+	client.conn = conn
+	client.queue = append(opening, client.queue...)
+	client.state = State{Status: StatusConnected}
+	client.mu.Unlock()
+	ready()
+	// Disconnect may have run before conn was visible to it.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
+
+	// A peer that answers neither pings nor anything else is dead.
+	pongWait := 2 * client.options.PingInterval
+	extend := func() error { return conn.SetReadDeadline(time.Now().Add(pongWait)) }
+	conn.SetReadLimit(maxFrameBytes)
+	conn.SetPongHandler(func(string) error { return extend() })
+	_ = extend()
+
+	workers.Add(2)
+	go func() { defer workers.Done(); client.ping(ctx, conn) }()
+	go func() { defer workers.Done(); client.dispatchCalls(ctx) }()
+
+	err := client.read(ctx, conn, extend)
+
+	cancel()
+	_ = conn.Close()
+	workers.Wait()
+
+	client.mu.Lock()
+	client.conn = nil
+	client.state.Status = StatusDisconnected
+	var lost []entities.Message
+	kept := client.queue[:0]
+	for _, call := range client.queue {
+		if survivesOffline(call) {
+			kept = append(kept, call)
+		} else {
+			lost = append(lost, call)
+		}
+	}
+	client.queue = kept
+	client.mu.Unlock()
+
+	for _, call := range lost {
+		client.fail(call, ErrNotConnected)
+	}
 	return err
 }
 
-// Disconnect closes the socket and stops the auto-reconnect loop. It is reached
-// from the UI, from the shutdown hook and from a failed send, so closing the
-// stop channel twice has to be harmless.
-func (client *WebSocketClient) Disconnect() error {
-	client.mu.Lock()
-	defer client.mu.Unlock()
-
-	client.isConnected = false
-
-	if !client.stopped {
-		client.stopped = true
-		close(client.stopReconnect)
+func (client *Client) ping(ctx context.Context, conn *websocket.Conn) {
+	ticker := time.NewTicker(client.options.PingInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeTimeout)); err != nil {
+				_ = conn.Close()
+				return
+			}
+		}
 	}
-
-	if client.conn == nil {
-		return nil
-	}
-
-	return client.conn.Close()
 }
 
-func (client *WebSocketClient) Reconnect() error {
+func (client *Client) dispatchCalls(ctx context.Context) {
+	for ctx.Err() == nil {
+		client.mu.Lock()
+		if len(client.queue) == 0 {
+			client.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return
+			case <-client.queueWake:
+				continue
+			}
+		}
+		call := client.queue[0]
+		client.queue = client.queue[1:]
+		waiting := &pendingCall{id: call.ID, answer: make(chan struct{})}
+		client.pending = waiting
+		client.mu.Unlock()
+
+		err := client.write(call)
+		if err == nil {
+			timer := time.NewTimer(client.options.CallTimeout)
+			select {
+			case <-waiting.answer:
+			case <-timer.C:
+				err = ErrCallTimeout
+				fmt.Printf("Charger %s: %s timed out\n", client.options.ChargerID, describe(call))
+			case <-ctx.Done():
+				err = ErrNotConnected
+			}
+			timer.Stop()
+		}
+
+		client.mu.Lock()
+		client.pending = nil
+		answered := false
+		select {
+		case <-waiting.answer:
+			answered = true
+		default:
+		}
+		// An unanswered transaction message is retried on the next connection.
+		retry := !answered && survivesOffline(call) && !errors.Is(err, ErrCallTimeout)
+		if retry {
+			client.queue = append([]entities.Message{call}, client.queue...)
+		}
+		client.mu.Unlock()
+
+		if !answered && !retry && err != nil {
+			client.fail(call, err)
+		}
+	}
+}
+
+// completePending releases the send slot when the answer belongs to it.
+func (client *Client) completePending(id string) {
 	client.mu.Lock()
 	defer client.mu.Unlock()
-
-	// Retire the previous socket and its listener before dialing again.
-	if !client.stopped {
-		client.stopped = true
-		close(client.stopReconnect)
-	}
-
-	if client.conn != nil {
-		client.conn.Close()
-	}
-
-	schemes := []string{"wss", "ws"}
-	for _, scheme := range schemes {
-		u := url.URL{Scheme: scheme, Host: client.serverAddr, Path: client.Id}
-		fmt.Printf("Client %s: Manual reconnect to %s\n", client.Id, u.String())
-
-		dialer := &websocket.Dialer{
-			HandshakeTimeout: 10 * time.Second,
+	if client.pending != nil && client.pending.id == id {
+		select {
+		case <-client.pending.answer:
+		default:
+			close(client.pending.answer)
 		}
+	}
+}
 
-		conn, _, err := dialer.Dial(u.String(), nil)
-		if err == nil {
-			fmt.Printf("Client %s: Successfully reconnected using %s\n", client.Id, scheme)
-			client.conn = conn
-			client.isConnected = true
-			client.stopReconnect = make(chan struct{})
-			client.stopped = false
-			return nil
+func (client *Client) read(ctx context.Context, conn *websocket.Conn, extend func() error) error {
+	for {
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return err
 		}
+		if err := extend(); err != nil {
+			return err
+		}
+		client.handleFrame(ctx, raw)
+	}
+}
 
-		fmt.Printf("Client %s: Reconnection attempt failed for %s: %v\n", client.Id, u.String(), err)
+func (client *Client) handleFrame(ctx context.Context, raw []byte) {
+	// A bug in a handler must not take the charger, or the process, down.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			fmt.Printf("Charger %s: recovered from a panic while handling a message: %v\n", client.options.ChargerID, recovered)
+		}
+	}()
+
+	message, err := entities.New(raw)
+	if err != nil {
+		var parseError *entities.ParseError
+		if errors.As(err, &parseError) && parseError.ID != "" && parseError.Type == entities.MessageTypeCall {
+			_ = client.write(entities.Message{
+				Type:             entities.MessageTypeCallError,
+				ID:               parseError.ID,
+				ErrorCode:        parseError.Code,
+				ErrorDescription: "message could not be parsed",
+			})
+		}
+		fmt.Printf("Charger %s: %v\n", client.options.ChargerID, err)
+		return
 	}
 
-	return fmt.Errorf("failed to reconnect client %s", client.Id)
+	if message.Type == entities.MessageTypeCallError {
+		fmt.Printf("Charger %s: received %s %s\n", client.options.ChargerID, describe(message), quoteShort(message.ErrorDescription))
+	}
+	if client.options.Hooks.Receive != nil {
+		client.options.Hooks.Receive(ctx, message, raw)
+	}
+	if message.Type != entities.MessageTypeCall {
+		// Delivered first, so the handler sees it before the next call goes.
+		client.completePending(message.ID)
+	}
+}
+
+func quoteShort(value string) string {
+	if len(value) > 200 {
+		value = value[:200]
+	}
+	quoted, _ := json.Marshal(value)
+	return string(quoted)
 }

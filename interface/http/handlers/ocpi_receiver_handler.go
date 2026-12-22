@@ -21,11 +21,18 @@ const maxReceiverBodyBytes = 8 * 1024 * 1024
 type OCPIReceiverHandler struct {
 	partners *services.OCPIPartnerService
 	events   *services.OCPIEventService
+	limiter  AttemptLimiter
+}
+
+// AttemptLimiter slows down token guessing.
+type AttemptLimiter interface {
+	Blocked(r *http.Request) bool
+	Fail(r *http.Request)
 }
 
 // NewOCPIReceiverHandler creates the receiver handler.
-func NewOCPIReceiverHandler(partners *services.OCPIPartnerService, events *services.OCPIEventService) *OCPIReceiverHandler {
-	return &OCPIReceiverHandler{partners: partners, events: events}
+func NewOCPIReceiverHandler(partners *services.OCPIPartnerService, events *services.OCPIEventService, limiter AttemptLimiter) *OCPIReceiverHandler {
+	return &OCPIReceiverHandler{partners: partners, events: events, limiter: limiter}
 }
 
 // HandlePush returns a handler that validates the partner token and records the
@@ -52,7 +59,17 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 		return
 	}
 
-	body := readBody(r)
+	authorized := partner.MatchesAuthorization(r.Header.Get("Authorization"))
+	if !authorized && h.limiter != nil && h.limiter.Blocked(r) {
+		writeOCPI(w, http.StatusTooManyRequests, nil, entities.OCPIStatusInvalidParameters, "Too many failed attempts")
+		return
+	}
+
+	// Nothing an unauthenticated caller sends is stored.
+	var body json.RawMessage
+	if authorized {
+		body = readBody(r)
+	}
 
 	event := entities.OCPIEvent{
 		PartnerSlug: partner.Slug,
@@ -64,7 +81,10 @@ func (h *OCPIReceiverHandler) handle(w http.ResponseWriter, r *http.Request, kin
 		CommandUID:  commandUID,
 	}
 
-	if !partner.MatchesAuthorization(r.Header.Get("Authorization")) {
+	if !authorized {
+		if h.limiter != nil {
+			h.limiter.Fail(r)
+		}
 		event.Kind = entities.OCPIEventAuthFailed
 		event.AuthFailed = true
 		event.StatusCode = http.StatusUnauthorized

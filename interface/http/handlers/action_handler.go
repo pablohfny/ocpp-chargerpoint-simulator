@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -131,8 +130,10 @@ func (h *ActionHandler) StartCharging(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req dto.StartChargingRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		// Use default idTag if not provided
+	if !decodeOptional(w, r, &req) {
+		return
+	}
+	if req.IdTag == "" {
 		req.IdTag = "LOCAL_START"
 	}
 
@@ -205,7 +206,10 @@ func (h *ActionHandler) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req dto.AuthorizeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if !decodeOptional(w, r, &req) {
+		return
+	}
+	if req.IdTag == "" {
 		req.IdTag = "RFID_TAG"
 	}
 
@@ -237,7 +241,7 @@ func (h *ActionHandler) SetFault(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req dto.SetFaultRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
@@ -376,7 +380,7 @@ func (h *ActionHandler) SetReservation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req dto.SetReservationRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
@@ -600,7 +604,7 @@ func (h *ActionHandler) ManualSetStatus(w http.ResponseWriter, r *http.Request) 
 	}
 
 	var req dto.SetStatusRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Status == "" {
+	if err := decodeJSON(r, &req); err != nil || req.Status == "" {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Request body must include 'status'")
 		return
 	}
@@ -636,7 +640,9 @@ func (h *ActionHandler) ManualSendNextMeter(w http.ResponseWriter, r *http.Reque
 	}
 
 	var req dto.SendMeterRequest
-	json.NewDecoder(r.Body).Decode(&req) // optional body
+	if !decodeOptional(w, r, &req) {
+		return
+	}
 
 	sent, err := h.stationService.ManualSendNextMeter(connectorID, req.MeterValue, req.Soc)
 	if err != nil {

@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -23,7 +22,7 @@ func NewPipelineHandler(pipeline *services.PipelineService) *PipelineHandler {
 // StartContext arms a run against a partner, location and EVSE.
 func (h *PipelineHandler) StartContext(w http.ResponseWriter, r *http.Request) {
 	var req dto.PipelineContextRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
@@ -51,7 +50,7 @@ func (h *PipelineHandler) GetState(w http.ResponseWriter, r *http.Request) {
 // RunAction executes one action of the current stage.
 func (h *PipelineHandler) RunAction(w http.ResponseWriter, r *http.Request) {
 	var req dto.PipelineActionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Action == "" {
+	if err := decodeJSON(r, &req); err != nil || req.Action == "" {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Request body must include 'action'")
 		return
 	}

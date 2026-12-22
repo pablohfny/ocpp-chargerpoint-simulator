@@ -566,6 +566,11 @@
     </div>
 
     <script>
+        // Payloads, idTags and configuration values come from the CSMS.
+        function esc(value) {
+            return String(value).replace(/[&<>"']/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
+        }
+
         const API_BASE = '/api/v1';
         let refreshInterval;
 
@@ -651,7 +656,7 @@
                         <div class="connector-info">
                             <div class="info-item">
                                 <span class="info-label">Error Code</span>
-                                <span class="info-value">${c.errorCode}</span>
+                                <span class="info-value">${esc(c.errorCode)}</span>
                             </div>
                             <div class="info-item">
                                 <span class="info-label">Transaction</span>
@@ -671,7 +676,7 @@
                             </div>
                             <div class="info-item">
                                 <span class="info-label">ID Tag</span>
-                                <span class="info-value">${c.currentIdTag || '-'}</span>
+                                <span class="info-value">${esc(c.currentIdTag || '-')}</span>
                             </div>
                         </div>
                         <div class="connector-actions">
@@ -702,7 +707,7 @@
                 ocppGrid.innerHTML = ocppConfig.map(c => `
                     <div class="config-item">
                         <label>${c.key} ${c.readonly ? '(readonly)' : ''}</label>
-                        <input type="text" value="${c.value}"
+                        <input type="text" value="${esc(c.value)}"
                                ${c.readonly ? 'disabled' : ''}
                                onchange="updateOcppConfig('${c.key}', this.value)">
                     </div>
@@ -778,8 +783,8 @@
                         <div class="log-entry">
                             <span class="log-time">${time}</span>
                             <span class="log-direction ${log.direction}">${direction}</span>
-                            <span class="log-action">${log.action || 'Result'}</span>
-                            <span class="log-payload">${payload}</span>
+                            <span class="log-action">${esc(log.action || 'Result')}</span>
+                            <span class="log-payload">${esc(payload)}</span>
                         </div>
                     `;
                 }).join('');

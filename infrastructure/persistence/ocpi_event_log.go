@@ -34,15 +34,19 @@ func (l *OCPIEventLog) Append(event entities.OCPIEvent) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(l.path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
 		return err
 	}
 
-	file, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	file, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+	// The mode above only applies to new files.
+	if err := file.Chmod(0o600); err != nil {
+		return err
+	}
 
 	line, err := json.Marshal(event)
 	if err != nil {

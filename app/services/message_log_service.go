@@ -26,9 +26,14 @@ func (s *MessageLogService) LogIncoming(msg entities.Message, rawMessage string)
 	s.log.LogMessage(entities.DirectionIncoming, msg, rawMessage)
 }
 
-// LogRawIncoming logs a raw incoming message before full parsing
-func (s *MessageLogService) LogRawIncoming(messageType int8, messageID, action string, payload map[string]interface{}, connectorID int, rawMessage string) {
-	s.log.LogRawIncoming(messageType, messageID, action, payload, connectorID, rawMessage)
+// Append logs a message with its wire form and returns the entry.
+func (s *MessageLogService) Append(direction entities.MessageDirection, msg entities.Message, rawMessage, wire, replyTo string) entities.MessageLogEntry {
+	return s.log.Append(direction, msg, rawMessage, wire, replyTo)
+}
+
+// After returns the entries newer than afterSeq.
+func (s *MessageLogService) After(afterSeq int64, limit int) []entities.MessageLogEntry {
+	return s.log.After(afterSeq, limit)
 }
 
 // GetEntries returns log entries with optional filtering

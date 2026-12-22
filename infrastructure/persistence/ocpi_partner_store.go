@@ -3,7 +3,6 @@ package persistence
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 
 	"EV-Client-Simulator/app/domain/entities"
 )
@@ -47,18 +46,10 @@ func (s *OCPIPartnerStore) Load() ([]entities.OCPIPartner, error) {
 // Save writes all partner profiles, creating the parent directory if needed.
 // The write is atomic so a crash cannot leave a truncated profile file.
 func (s *OCPIPartnerStore) Save(partners []entities.OCPIPartner) error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
-
 	data, err := json.MarshalIndent(partners, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return writeFileAtomic(s.path, data)
 }

@@ -7,38 +7,21 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"EV-Client-Simulator/app/domain/entities"
+	"EV-Client-Simulator/app/fleet"
 	"EV-Client-Simulator/app/services"
 	"EV-Client-Simulator/infrastructure/persistence"
 	"EV-Client-Simulator/interface/http/dto"
 	"EV-Client-Simulator/interface/http/middleware"
-	interface_messaging "EV-Client-Simulator/interface/messaging"
 
 	"github.com/go-chi/chi/v5"
 )
-
-// mockMessagingClient satisfies abstracts.MessagingClient without a socket.
-type mockMessagingClient struct{}
-
-func (c *mockMessagingClient) GetId() string                                    { return "test-station" }
-func (c *mockMessagingClient) GetConn() any                                     { return nil }
-func (c *mockMessagingClient) Listen(messages chan entities.Message)            {}
-func (c *mockMessagingClient) Send(message entities.Message, expect bool) error { return nil }
-func (c *mockMessagingClient) SendPeriodically(message entities.Message, expect bool, interval time.Duration) error {
-	return nil
-}
-func (c *mockMessagingClient) Disconnect() error { return nil }
-func (c *mockMessagingClient) Reconnect() error  { return nil }
 
 // newFullRouter wires the OCPP routes and the OCPI routes onto one mux, exactly
 // as main() does, so route conflicts surface in tests rather than at boot.
 func newFullRouter(t *testing.T, simUser, simPass string) *chi.Mux {
 	t.Helper()
-
-	station := entities.NewChargerStation("test-station")
-	controller := interface_messaging.NewChargerStationMessagingController(&station, &mockMessagingClient{})
 
 	dir := t.TempDir()
 	partnerService := services.NewOCPIPartnerService(persistence.NewOCPIPartnerStore(filepath.Join(dir, "partners.json")))
@@ -49,30 +32,36 @@ func newFullRouter(t *testing.T, simUser, simPass string) *chi.Mux {
 		PublicBaseURL:      "https://sim.example.com",
 		BatteryCapacityKWh: 60,
 	}, persistence.NewAppSettingsStore(filepath.Join(dir, "settings.json")))
-	basicAuth := middleware.BasicAuth("test", simUser, simPass)
+	auth := middleware.NewAuthenticator(middleware.AuthConfig{Realm: "test", User: simUser, Pass: simPass})
+
+	chargers := fleet.New(fleet.Options{ServerAddr: "127.0.0.1:1", DefaultID: "teststation"})
+	if err := chargers.Start(); err != nil {
+		t.Fatalf("could not start the fleet: %v", err)
+	}
+	t.Cleanup(chargers.Close)
+	charger, err := chargers.Default()
+	if err != nil {
+		t.Fatalf("no default charger: %v", err)
+	}
 
 	router := chi.NewRouter()
 	RegisterRoutes(router, RouteDependencies{
-		StationService: controller.GetService(),
-		LogService:     controller.GetLogService(),
-		ClientID:       "test-station",
-		ServerAddr:     "localhost:3001",
-		Connected:      controller.IsConnected(),
-		ReconnectFunc:  controller.Reconnect,
-		DisconnectFunc: controller.Disconnect,
-		Settings:       settingsService,
+		Fleet:      chargers,
+		ServerAddr: "localhost:3001",
+		Settings:   settingsService,
 		Pipeline: services.NewPipelineService(
-			controller.GetService(), partnerService, eventService, commandService, settingsService,
+			charger.Service(), partnerService, eventService, commandService, settingsService,
 		),
-		Runtime:   dto.RuntimeInfo{ServerAddr: "localhost:3001", ClientID: "test-station", HTTPPort: "8080"},
-		BasicAuth: basicAuth,
+		Runtime: dto.RuntimeInfo{ServerAddr: "localhost:3001", ClientID: "teststation", HTTPPort: "8080"},
+		Auth:    auth,
 	})
 	RegisterOCPIRoutes(router, OCPIDependencies{
 		Partners:  partnerService,
 		Events:    eventService,
 		Commands:  commandService,
 		Settings:  settingsService,
-		BasicAuth: basicAuth,
+		BasicAuth: auth.Require,
+		Limiter:   auth.Limiter,
 	})
 
 	if _, err := partnerService.Create(entities.OCPIPartner{
@@ -262,7 +251,7 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if actualPayload.Settings.DefaultLocationID != "LOC-9" || actualPayload.Settings.BatteryCapacityKWh != 82 {
 		t.Errorf("settings = %+v, expected the update to stick", actualPayload.Settings)
 	}
-	if actualPayload.Runtime.ClientID != "test-station" {
+	if actualPayload.Runtime.ClientID != "teststation" {
 		t.Errorf("runtime = %+v, expected the boot-fixed values to be reported", actualPayload.Runtime)
 	}
 

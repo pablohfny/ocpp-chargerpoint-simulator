@@ -82,7 +82,7 @@ func newOCPITestEnv(t *testing.T, simUser, simPass string) *ocpiTestEnv {
 		Events:    eventService,
 		Commands:  services.NewOCPICommandService(partnerService, eventService, client),
 		Settings:  settingsService,
-		BasicAuth: middleware.BasicAuth("test", simUser, simPass),
+		BasicAuth: middleware.NewAuthenticator(middleware.AuthConfig{Realm: "test", User: simUser, Pass: simPass}).Require,
 	})
 
 	return &ocpiTestEnv{router: router, partners: partnerService, events: eventService, client: client}

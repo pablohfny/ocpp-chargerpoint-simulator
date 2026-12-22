@@ -17,13 +17,13 @@ type StatusHandler struct {
 	settings       *services.AppSettingsService
 	clientID       string
 	serverAddr     string
-	connected      *bool
+	connected      func() bool
 }
 
 // NewStatusHandler creates a new status handler. The battery capacity behind
 // the reported percentage is read from the settings service on every call, so
 // editing it in the Config tab takes effect without a restart.
-func NewStatusHandler(stationService *services.ChargerStationService, settings *services.AppSettingsService, clientID, serverAddr string, connected *bool) *StatusHandler {
+func NewStatusHandler(stationService *services.ChargerStationService, settings *services.AppSettingsService, clientID, serverAddr string, connected func() bool) *StatusHandler {
 	return &StatusHandler{
 		stationService: stationService,
 		settings:       settings,
@@ -40,7 +40,7 @@ func (h *StatusHandler) GetStatus(w http.ResponseWriter, r *http.Request) {
 		Status:     "running",
 		StationID:  station.ID,
 		Connectors: len(station.ChargerPoints),
-		Connected:  *h.connected,
+		Connected:  h.connected(),
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -102,7 +102,7 @@ func (h *StatusHandler) GetTransactions(w http.ResponseWriter, r *http.Request) 
 // GetConnection returns WebSocket connection status
 func (h *StatusHandler) GetConnection(w http.ResponseWriter, r *http.Request) {
 	response := dto.ConnectionResponse{
-		Connected:  *h.connected,
+		Connected:  h.connected(),
 		ServerAddr: h.serverAddr,
 		ClientID:   h.clientID,
 	}

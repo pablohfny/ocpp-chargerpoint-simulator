@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -66,7 +65,7 @@ func (h *OCPIPartnerHandler) GetPartner(w http.ResponseWriter, r *http.Request) 
 // CreatePartner stores a new partner profile.
 func (h *OCPIPartnerHandler) CreatePartner(w http.ResponseWriter, r *http.Request) {
 	var partner entities.OCPIPartner
-	if err := json.NewDecoder(r.Body).Decode(&partner); err != nil {
+	if err := decodeJSON(r, &partner); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
@@ -84,7 +83,7 @@ func (h *OCPIPartnerHandler) CreatePartner(w http.ResponseWriter, r *http.Reques
 // UpdatePartner replaces an existing partner profile.
 func (h *OCPIPartnerHandler) UpdatePartner(w http.ResponseWriter, r *http.Request) {
 	var partner entities.OCPIPartner
-	if err := json.NewDecoder(r.Body).Decode(&partner); err != nil {
+	if err := decodeJSON(r, &partner); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}
@@ -111,7 +110,9 @@ func (h *OCPIPartnerHandler) DeletePartner(w http.ResponseWriter, r *http.Reques
 // StartSession dispatches a START_SESSION command for the partner.
 func (h *OCPIPartnerHandler) StartSession(w http.ResponseWriter, r *http.Request) {
 	var req dto.StartSessionRequest
-	json.NewDecoder(r.Body).Decode(&req) // optional body, defaults applied below
+	if !decodeOptional(w, r, &req) { // defaults applied below
+		return
+	}
 
 	defaults := h.defaults()
 	if req.LocationID == "" {
@@ -132,7 +133,7 @@ func (h *OCPIPartnerHandler) StartSession(w http.ResponseWriter, r *http.Request
 // StopSession dispatches a STOP_SESSION command for the partner.
 func (h *OCPIPartnerHandler) StopSession(w http.ResponseWriter, r *http.Request) {
 	var req dto.StopSessionRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Invalid request body")
 		return
 	}

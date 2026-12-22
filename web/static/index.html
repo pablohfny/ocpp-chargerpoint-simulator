@@ -129,7 +129,7 @@
                             <div class="status-pill" id="chargerStatus">--</div>
                         </div>
 
-                        <div class="stat-grid" style="margin-top: 1rem">
+                        <div class="stat-grid stat-grid-spaced">
                             <div class="stat">
                                 <div class="stat-label">Energia</div>
                                 <div class="stat-value" id="chargerEnergy">0,00 kWh</div>
@@ -255,7 +255,7 @@
                                 <div class="button-row">
                                     <button type="submit" class="btn btn-success" id="savePartnerButton">Salvar</button>
                                     <button type="button" class="btn" id="cancelPartnerButton">Cancelar</button>
-                                    <button type="button" class="btn btn-danger" id="deletePartnerButton" style="display:none">Excluir</button>
+                                    <button type="button" class="btn btn-danger initially-hidden" id="deletePartnerButton">Excluir</button>
                                 </div>
                                 <div class="message" id="partnerFormMessage"></div>
                             </form>
@@ -351,6 +351,6 @@
     <script src="/charger.js"></script>
     <script src="/partners.js"></script>
     <script src="/config.js"></script>
-    <script>Sim.boot();</script>
+    <script src="/boot.js"></script>
 </body>
 </html>

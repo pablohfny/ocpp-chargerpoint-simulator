@@ -44,7 +44,7 @@ func (c *OCPIClient) PostCommand(url, token string, payload interface{}) (*abstr
 	}
 	defer resp.Body.Close()
 
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, err
 	}

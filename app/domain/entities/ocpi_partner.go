@@ -1,6 +1,7 @@
 package entities
 
 import (
+	"crypto/subtle"
 	"errors"
 	"regexp"
 	"strings"
@@ -75,5 +76,5 @@ func (p *OCPIPartner) MatchesAuthorization(header string) bool {
 	if p.TokenExpected == "" {
 		return false
 	}
-	return header == "Token "+p.TokenExpected
+	return subtle.ConstantTimeCompare([]byte(header), []byte("Token "+p.TokenExpected)) == 1
 }
