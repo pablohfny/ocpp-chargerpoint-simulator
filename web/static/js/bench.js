@@ -2,7 +2,7 @@
 import { get, post, chargerURL } from './api.js';
 import { h, replace, button, block, feedback, empty, setText, clock, number, recall, remember } from './dom.js';
 import { store, subscribe, current, upsert, loadChargers } from './store.js';
-import { LINK_STATE, statusClass, statusLabel } from './status.js';
+import { linkState, statusClass, statusLabel } from './status.js';
 import { deleteCharger } from './fleet.js';
 import { createConnectorActions } from './actions.js';
 import { PANELS } from './panels.js';
@@ -165,7 +165,7 @@ export function createBench(root) {
     }
 
     function update(charger) {
-        const [label, tone] = LINK_STATE[charger.connection.state] || LINK_STATE.disconnected;
+        const { label, tone, active, waiting } = linkState(charger.connection);
         setText(view.state, label);
         view.state.className = `state ${tone}`;
 
@@ -187,8 +187,9 @@ export function createBench(root) {
         }
 
         const offline = link.state !== 'connected' ? 'O carregador não está conectado ao servidor' : '';
-        block(view.connect, link.state !== 'disconnected' ? 'Já está conectado ou tentando conectar' : '');
-        block(view.disconnect, link.state === 'disconnected' ? 'Já está desconectado' : '');
+        setText(view.connect, waiting ? 'Tentar agora' : 'Conectar');
+        block(view.connect, active && !waiting ? 'Já está conectado ou tentando conectar' : '');
+        block(view.disconnect, active ? '' : 'Já está desconectado');
         block(view.boot, offline);
         block(view.heartbeat, offline);
         block(view.remove, charger.isDefault ? 'O carregador padrão (CLIENT_ID) não pode ser excluído' : '');

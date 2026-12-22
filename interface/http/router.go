@@ -306,11 +306,9 @@ func registerStatic(router *chi.Mux, protect func(http.Handler) http.Handler) {
 	}
 
 	// The unified cockpit lives at /, served by the file server below. The old
-	// standalone pages redirect onto their tab so bookmarks keep working, and
-	// the full legacy panel stays reachable during the transition.
-	router.Method(http.MethodGet, "/legacy", protect(revalidate(servePage(staticPath, "legacy.html"))))
-	router.Method(http.MethodGet, "/simple", protect(redirectTo("/#carregador")))
-	router.Method(http.MethodGet, "/ocpi", protect(redirectTo("/#parceiros")))
+	// standalone pages redirect onto their view so bookmarks keep working.
+	router.Method(http.MethodGet, "/simple", protect(redirectTo("/#/bancada")))
+	router.Method(http.MethodGet, "/ocpi", protect(redirectTo("/#/ocpi")))
 
 	files := protect(revalidate(http.FileServer(http.Dir(staticPath))))
 	router.Method(http.MethodGet, "/*", files)
@@ -326,13 +324,6 @@ func revalidate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		next.ServeHTTP(w, r)
-	})
-}
-
-// servePage serves a single HTML file from the static directory.
-func servePage(staticPath, file string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, filepath.Join(staticPath, file))
 	})
 }
 

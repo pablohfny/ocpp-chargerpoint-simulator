@@ -2,7 +2,7 @@
 import { V2, post, del, chargerURL } from './api.js';
 import { h, replace, button, block, field, feedback, empty, confirmDialog, setText } from './dom.js';
 import { store, subscribe, current, upsert, remove, select } from './store.js';
-import { LINK_STATE, statusClass, statusLabel } from './status.js';
+import { linkState, statusClass, statusLabel } from './status.js';
 
 const ID_PATTERN = /^[A-Za-z0-9]{1,30}$/;
 
@@ -36,7 +36,7 @@ export function createFleet(root) {
     }
 
     function paint(entry, charger) {
-        const [label, tone] = LINK_STATE[charger.connection.state] || LINK_STATE.disconnected;
+        const { label, tone } = linkState(charger.connection);
         setText(entry.name, charger.id);
         setText(entry.link, label + (charger.manualMode ? ', manual' : ''));
         entry.link.className = `fleet-link ${tone}`;

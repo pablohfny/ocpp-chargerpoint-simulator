@@ -5,6 +5,7 @@ import { get, partnerURL } from './api.js';
 const KINDS = {
     session: 'Sessão', cdr: 'CDR', location: 'Location', tariff: 'Tarifa',
     command_result: 'CommandResult', command_sent: 'Comando enviado', auth_failed: 'Autenticação recusada',
+    handshake: 'Handshake', pull: 'Consulta',
 };
 
 function payload(label, value) {

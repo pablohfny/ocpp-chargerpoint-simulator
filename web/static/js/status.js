@@ -15,11 +15,17 @@ export const CONNECTOR_STATUS = {
 export const statusLabel = (status) => CONNECTOR_STATUS[status]?.[0] || status || '—';
 export const statusClass = (status) => `st-${CONNECTOR_STATUS[status]?.[1] || 'unavailable'}`;
 
-export const LINK_STATE = {
-    connected: ['Conectado', 'st-available'],
-    connecting: ['Conectando', 'st-suspended'],
-    disconnected: ['Desconectado', 'st-unavailable'],
-};
+/**
+ * linkState names the OCPP link. Between two attempts the backend says
+ * "disconnected" but keeps retrying; only the attempt count or the last error
+ * tell that apart from a deliberate disconnect.
+ */
+export function linkState({ state, reconnectAttempts, lastError }) {
+    if (state === 'connected') return { label: 'Conectado', tone: 'st-available', active: true };
+    if (state === 'connecting') return { label: 'Conectando', tone: 'st-suspended', active: true };
+    if (reconnectAttempts > 0 || lastError) return { label: 'Aguardando nova tentativa', tone: 'st-suspended', active: true, waiting: true };
+    return { label: 'Desconectado', tone: 'st-unavailable', active: false };
+}
 
 export const ERROR_CODES = [
     'ConnectorLockFailure', 'EVCommunicationError', 'GroundFailure', 'HighTemperature', 'InternalError',
