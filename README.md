@@ -89,10 +89,10 @@ be re-owned once: `chown -R 10001:10001` on its contents.
 ## Persistence
 
 `fleet.json` keeps each charger's id, connector count, OCPP password, vendor,
-model, `autoConnect`, and the simulation and charging settings changed through
-`/api/v2`. Transactions, connector state and OCPP configuration keys are not
-kept, nor are settings changed through `/api/v1`. Changing `CLIENT_ID` removes
-the previous default charger.
+model, `autoConnect`, the charging profiles, and the simulation settings changed
+through either API. Transactions, connector state and OCPP configuration keys
+are not kept. When `CLIENT_ID` changes, the previous default charger stays as an
+ordinary charger; delete it if it is not wanted.
 
 ## API v2
 
@@ -162,12 +162,40 @@ curl -sH "$AUTH" -X PUT $SIM/chargers/SIM001/connectors/1/charging \
 
 ### Simulation and OCPP configuration
 
-- `GET`, `PUT /chargers/{id}/simulation`: manual mode, delays, failure rates,
-  error injection, transaction settings. A partial body changes only its fields.
-  Of the delays only `remoteStartDelayMs` has an effect today; failure rates,
-  error injection and `chargingBehavior` are stored but not applied.
+- `GET`, `PUT /chargers/{id}/simulation`: a partial body changes only its
+  fields.
 - `GET`, `PUT /chargers/{id}/ocpp-config`: list keys, or set one with
   `{"key":"HeartbeatInterval","value":"60"}`.
+
+| Setting | Effect |
+|---|---|
+| `manualMode` | Charging is driven step by step with `set-status`, `send-meter` and `stop-transaction`. |
+| `delays.*Ms` | `bootNotification`, `authorization`, `startTransaction`, `stopTransaction`, `statusNotification`, `heartbeat`, `meterValues`: hold that call back before sending it. `remoteStart`, `remoteStop`: wait before answering. |
+| `failureRates.*FailureRate` | Probability (0 to 1) that the `Authorize`, `StartTransaction`, `StopTransaction`, `MeterValues` or `Heartbeat` call is lost: it is never sent. |
+| `errorInjection` | With `enabled`, each CSMS call may get CALLERROR `InternalError`, `NotImplemented` or `NotSupported`, no answer (`messageTimeoutRate`) or a broken frame (`malformedMessageRate`) instead of being executed. |
+| `chargingBehavior.meterIncrementIntervalSec` | How often `meterStepWh` is added when no `powerKW` is set (default 10). |
+| `chargingBehavior.evDisconnectProbability` | Chance at each meter sample that the car leaves: StopTransaction with reason `EVDisconnected`. |
+| `transaction.*` | `meterStepWh`, `startSOC`, `finalSOC`, `finalSOCBehavior`, `stopDelaySec`, `preparingDurationSec`. |
+
+### Scenarios
+
+`GET /scenarios` lists them with their parameters.
+`POST /chargers/{id}/scenarios/{name}` takes an optional JSON object of
+parameters and answers `{"scenario":"...","status":"applied"|"armed"}`.
+
+| Name | Parameters (default) | Effect |
+|---|---|---|
+| `drop-connection` | `seconds` (10) | Close without a handshake, stay offline, reconnect. |
+| `drop-during-charge` | `seconds` (10), `afterSeconds` (0), `connectorId` (1) | Same, while the connector charges; armed until it does. |
+| `no-response` | `action` (any), `count` (1) | Ignore the next CSMS calls. |
+| `reject-next` | `action` (either), `count` (1) | Answer the next remote start or stop `Rejected`. |
+| `slow-response` | `delayMs` (10000), `action`, `count` (1) | Handle the next calls late. |
+| `meter-stall` | `seconds` (60), `connectorId` (0 = all) | The meter register stops advancing. |
+| `power-loss` | `seconds` (10) | Abrupt disconnect; on return Boot, Status, then StopTransaction with reason `PowerLoss`. |
+
+```sh
+curl -sH "$AUTH" -X POST $SIM/chargers/SIM001/scenarios/power-loss -d '{"seconds":30}'
+```
 
 ### OCPP triggers and logs
 
@@ -177,6 +205,7 @@ curl -sH "$AUTH" -X PUT $SIM/chargers/SIM001/connectors/1/charging \
 - `GET /chargers/{id}/logs?afterSeq=0&limit=100`: messages with an increasing
   `seq`, direction, action, message id, timestamp and raw frame. The last 1000
   are kept. `DELETE` clears them.
+- `GET /chargers/{id}/logs/export`: the whole buffer as a JSON Lines download.
 
 ```sh
 curl -sH "$AUTH" "$SIM/chargers/SIM001/logs?afterSeq=0&limit=20"
@@ -188,7 +217,8 @@ curl -sH "$AUTH" "$SIM/chargers/SIM001/logs?afterSeq=0&limit=20"
 streams with `charger.created`, `charger.deleted`, `charger.state` (full
 snapshot on change) and `ocpp.message`. Send `Last-Event-ID` to resume from the
 in-memory buffer of 2000 events. A comment is sent every 15 s. A subscriber that
-falls behind is disconnected and can resume.
+falls behind is disconnected and can resume. At most 64 streams are open at
+once, 16 per charger; beyond that the answer is `429`.
 
 ```sh
 curl -NH "$AUTH" $SIM/events
@@ -199,6 +229,41 @@ curl -NH "$AUTH" $SIM/events
 `/api/v1/**` keeps its paths and payloads and acts on the default charger. It
 returns `404` when there is none.
 
+## OCPI partner simulator
+
+Full mode only. Each partner plays an eMSP or payment terminal against a CPO.
+All paths below are under `/ocpi/api/partners/{slug}` and need the control API
+authentication.
+
+| Method and path | Meaning |
+|---|---|
+| `POST /handshake/versions` | `GET <ocpiBaseUrl>/ocpi/versions` with the current token, pick 2.2.1, read its details. Returns `{versions, endpoints}`. |
+| `POST /handshake/register` | Body `{tokenA}`. Posts our credentials (role EMSP, a new token B), stores token C. Returns `{status:"registered", endpoints}`. |
+| `PUT /handshake/register` | Credentials update: new B and C. Returns `{status:"updated", endpoints}`. |
+| `DELETE /handshake` | Credentials delete. Returns `{status:"unregistered", endpoints:[]}`. |
+| `POST /pull/{module}` | `locations`, `tariffs`, `sessions` or `cdrs`; optional `{dateFrom, dateTo, limit}` (RFC 3339, limit up to 100). Follows up to 5 pages. Returns `{module, count, pages, truncated, items}`. |
+| `POST /reveal-tokens` | `{slug, tokenToCallUs, tokenExpected}` in full, `Cache-Control: no-store`. |
+
+Errors: `400 TOKEN_REQUIRED`, `404 PARTNER_NOT_FOUND` or `UNKNOWN_MODULE`,
+`409 HANDSHAKE_REQUIRED` or `NOT_REGISTERED`, `502 OCPI_ERROR` when the platform
+refuses or cannot be reached.
+
+Partner responses show tokens masked (`****` and the last four characters). On
+`PUT`, an empty or masked token keeps the stored one. `tokenExpected` may be
+left out on creation. Changing `ocpiBaseUrl` forgets the handshake. Partners
+have two more fields: `sendRawToken` (default false: `Authorization: Token
+<base64(token)>`) and the read-only `handshake` (`registered`, `version`,
+`registeredAt`, `cpoCountryCode`, `cpoPartyId`, `versions`, `endpoints`).
+
+The platform calls back `GET /ocpi/p/{slug}/versions`,
+`GET /ocpi/p/{slug}/2.2.1` and the receivers under
+`/ocpi/p/{slug}/receiver/2.2.1/`, authenticated with token B, base64 encoded or
+not. `publicBaseUrl` must be reachable from the platform; some reject a host
+without a top-level domain such as `localhost`.
+
+Outbound calls time out after 20 s, follow no redirects and read at most 2 MiB.
+Private hosts are allowed because the operator configures them.
+
 ## OCPP notes
 
 - One outstanding CALL per connection; calls time out after 30 s.
@@ -208,5 +273,6 @@ returns `404` when there is none.
   offline are queued.
 - A `Pending` or `Rejected` BootNotification is reported but does not hold back
   other messages.
-- MeterValues carry a Unix timestamp and numeric sample values, not the strings
-  the specification asks for.
+- MeterValues carry an ISO 8601 timestamp and string values with `measurand`,
+  `unit`, `context` and `location`. `Power.Active.Import` is included when the
+  connector has a `powerKW`.
