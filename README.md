@@ -166,6 +166,14 @@ Actions that do not fit the connector's state are refused and change nothing.
 NO_ACTIVE_TRANSACTION`; `available` and `unavailable` while a transaction is
 open answer `409 TRANSACTION_ACTIVE`; the other refusals are `400`.
 
+`unplug` under a transaction follows the OCPP keys (set them with
+`ocpp-config`). `StopTransactionOnEVSideDisconnect` (default `true`) ends it
+with reason `EVDisconnected`; when `false` the connector waits in `SuspendedEV`
+and `plug` resumes the charge. `UnlockConnectorOnEVSideDisconnect` (default
+`true`) releases the cable; when `false` it stays plugged, the connector stays
+`Finishing`, and a second `unplug` frees it. `clear-fault` during a transaction
+returns to the status the fault interrupted.
+
 ### How a charge evolves
 
 `GET` and `PUT /chargers/{id}/connectors/{n}/charging`. Only the fields sent

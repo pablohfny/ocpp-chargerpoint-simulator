@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -421,10 +422,15 @@ func (service *ChargerStationService) runCharge(point *entities.ChargerPoint, tr
 		switch {
 		case snapshot.Status == entities.StatusCharging:
 			if chance := service.simulationService.GetChargingBehavior().EVDisconnectProbability; chance > 0 && rand.Float64() < chance {
-				point.DisconnectEV()
+				if service.Unplug(point) == nil {
+					service.sendStatus(point)
+				}
 				return true
 			}
 			service.sendMessage(service.meterCall(point, transactionId, snapshot.MeterValue, snapshot.Soc, factories.ContextPeriodic))
+			return true
+		case snapshot.Status == entities.StatusFaulted && snapshot.CurrentTransaction == transactionId:
+			// The transaction outlives the fault.
 			return true
 		case snapshot.Status == entities.StatusSuspendedEV || snapshot.Status == entities.StatusSuspendedEVSE:
 			// Keep loop alive but skip sending MeterValues while suspended
@@ -437,6 +443,11 @@ func (service *ChargerStationService) runCharge(point *entities.ChargerPoint, tr
 			}
 			service.sendStop(point.ID, transactionId, snapshot.MeterValue, point.StopReason())
 			if !service.sleep(5*time.Second) || point.Session() != session {
+				return false
+			}
+			if point.Locked() {
+				// Finishing until someone releases the cable.
+				point.RemoveCurrentTransaction()
 				return false
 			}
 			point.SetStatus(entities.StatusAvailable)
@@ -456,6 +467,15 @@ func (service *ChargerStationService) meterCall(point *entities.ChargerPoint, tr
 		reading.PowerW = &power
 	}
 	return factories.CreateMeterValuesCall(point.ID, transactionId, reading)
+}
+
+// Unplug is the car leaving a connector, as the OCPP keys say to treat it.
+func (service *ChargerStationService) Unplug(point *entities.ChargerPoint) error {
+	enabled := func(key string) bool {
+		configKey, exists := service.configService.GetKey(key)
+		return !exists || !strings.EqualFold(configKey.Value, "false")
+	}
+	return point.Unplug(enabled("StopTransactionOnEVSideDisconnect"), enabled("UnlockConnectorOnEVSideDisconnect"))
 }
 
 // meterInterval is the connector's own sample interval or the OCPP setting.
@@ -773,7 +793,7 @@ func (service *ChargerStationService) processUnlockConnectorCall(message entitie
 	}
 
 	// Simulate unlocking - if charging, stop first
-	if point.GetStatus() == entities.StatusCharging {
+	if point.GetStatus() == entities.StatusCharging && point.Transaction() != 0 {
 		point.StopTransaction()
 	}
 

@@ -41,19 +41,22 @@ func TestConnectorActionPreconditions(t *testing.T) {
 		// idleStatus and busyStatus are the answers of a refusal.
 		idleStatus, busyStatus int
 		idleCode, busyCode     string
+		// plugged runs the action with the cable in.
+		plugged bool
 	}{
-		{"stop", "", never, always, 409, 0, "NO_ACTIVE_TRANSACTION", ""},
-		{"stop-transaction", "", never, always, 400, 0, "STOP_TRANSACTION_FAILED", ""},
-		{"send-meter", "", never, always, 400, 0, "SEND_METER_FAILED", ""},
-		{"set-status", `{"status":"Finishing"}`, never, always, 409, 0, "NO_ACTIVE_TRANSACTION", ""},
-		{"available", "", except(entities.StatusCharging), never, 400, 409, "SET_AVAILABLE_FAILED", "TRANSACTION_ACTIVE"},
-		{"unavailable", "", except(entities.StatusCharging), never, 400, 409, "SET_UNAVAILABLE_FAILED", "TRANSACTION_ACTIVE"},
-		{"suspend-ev", "", only(entities.StatusCharging, entities.StatusSuspendedEVSE), only(entities.StatusCharging, entities.StatusSuspendedEVSE), 400, 400, "SUSPEND_EV_FAILED", "SUSPEND_EV_FAILED"},
-		{"suspend-evse", "", only(entities.StatusCharging, entities.StatusSuspendedEV), only(entities.StatusCharging, entities.StatusSuspendedEV), 400, 400, "SUSPEND_EVSE_FAILED", "SUSPEND_EVSE_FAILED"},
-		{"resume", "", only(entities.StatusSuspendedEV, entities.StatusSuspendedEVSE), only(entities.StatusSuspendedEV, entities.StatusSuspendedEVSE), 400, 400, "RESUME_FAILED", "RESUME_FAILED"},
-		{"unplug", "", never, never, 400, 400, "UNPLUG_FAILED", "UNPLUG_FAILED"},
-		{"clear-fault", "", only(entities.StatusFaulted), only(entities.StatusFaulted), 400, 400, "CLEAR_FAULT_FAILED", "CLEAR_FAULT_FAILED"},
-		{"cancel-reservation", "", only(entities.StatusReserved), only(entities.StatusReserved), 400, 400, "CANCEL_RESERVATION_FAILED", "CANCEL_RESERVATION_FAILED"},
+		{"stop", "", never, always, 409, 0, "NO_ACTIVE_TRANSACTION", "", false},
+		{"stop-transaction", "", never, always, 400, 0, "STOP_TRANSACTION_FAILED", "", false},
+		{"send-meter", "", never, always, 400, 0, "SEND_METER_FAILED", "", false},
+		{"set-status", `{"status":"Finishing"}`, never, always, 409, 0, "NO_ACTIVE_TRANSACTION", "", false},
+		{"available", "", except(entities.StatusCharging), never, 400, 409, "SET_AVAILABLE_FAILED", "TRANSACTION_ACTIVE", false},
+		{"unavailable", "", except(entities.StatusCharging), never, 400, 409, "SET_UNAVAILABLE_FAILED", "TRANSACTION_ACTIVE", false},
+		{"suspend-ev", "", only(entities.StatusCharging, entities.StatusSuspendedEVSE), only(entities.StatusCharging, entities.StatusSuspendedEVSE), 400, 400, "SUSPEND_EV_FAILED", "SUSPEND_EV_FAILED", false},
+		{"suspend-evse", "", only(entities.StatusCharging, entities.StatusSuspendedEV), only(entities.StatusCharging, entities.StatusSuspendedEV), 400, 400, "SUSPEND_EVSE_FAILED", "SUSPEND_EVSE_FAILED", false},
+		{"resume", "", only(entities.StatusSuspendedEV, entities.StatusSuspendedEVSE), only(entities.StatusSuspendedEV, entities.StatusSuspendedEVSE), 400, 400, "RESUME_FAILED", "RESUME_FAILED", false},
+		{"unplug", "", never, never, 400, 400, "UNPLUG_FAILED", "UNPLUG_FAILED", false},
+		{"clear-fault", "", only(entities.StatusFaulted), only(entities.StatusFaulted), 400, 400, "CLEAR_FAULT_FAILED", "CLEAR_FAULT_FAILED", false},
+		{"cancel-reservation", "", only(entities.StatusReserved), only(entities.StatusReserved), 400, 400, "CANCEL_RESERVATION_FAILED", "CANCEL_RESERVATION_FAILED", false},
+		{"unplug", "", always, always, 0, 0, "", "", true},
 	}
 
 	for _, action := range actions {
@@ -61,16 +64,18 @@ func TestConnectorActionPreconditions(t *testing.T) {
 			for _, transaction := range []int{0, 42} {
 				point.Shutdown()
 				point.RemoveCurrentTransaction()
+				point.UnplugCable()
+				if action.plugged {
+					point.PlugCable()
+				}
 				if transaction != 0 {
 					point.SetCurrentTransaction(transaction)
 				}
-				// SetStatus(Available) would drop the transaction again.
-				if status != entities.StatusAvailable {
-					point.SetStatus(status)
-				} else {
-					point.SetFault(entities.ErrorOtherError, "", "")
-					point.ClearFault()
+				// No path leads to Available with a transaction attached.
+				if status == entities.StatusAvailable && transaction != 0 {
+					continue
 				}
+				point.SetStatus(status)
 
 				applies, refusal, code := action.idle, action.idleStatus, action.idleCode
 				if transaction != 0 {
@@ -85,6 +90,15 @@ func TestConnectorActionPreconditions(t *testing.T) {
 				if applies(status) {
 					if actual != 200 {
 						t.Errorf("%s = %d %s", label, actual, content)
+					}
+					result := point.Snapshot()
+					if status != entities.StatusReserved && result.CurrentTransaction != 0 && result.Status == entities.StatusAvailable {
+						t.Errorf("%s left the connector Available with a transaction", label)
+					}
+					// Unplugging under a transaction ends it.
+					if action.plugged && transaction != 0 &&
+						(result.Status != entities.StatusFinishing || result.CablePlugged || result.CurrentTransaction != transaction) {
+						t.Errorf("%s gave %s, plugged %v", label, result.Status, result.CablePlugged)
 					}
 					continue
 				}

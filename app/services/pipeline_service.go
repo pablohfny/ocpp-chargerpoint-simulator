@@ -142,7 +142,7 @@ func (s *PipelineService) perform(action entities.PipelineActionID) error {
 	case entities.ActionPlug:
 		return s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.PlugCable() }, "cabo plugado")
 	case entities.ActionUnplug:
-		return s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.UnplugCable() }, "cabo removido")
+		return s.connectorAction(action, s.station.Unplug, "cabo removido")
 	case entities.ActionSuspendEV:
 		return s.connectorAction(action, func(point *entities.ChargerPoint) error { return point.SuspendEV() }, "recarga pausada pelo veículo")
 	case entities.ActionSuspendEVSE:

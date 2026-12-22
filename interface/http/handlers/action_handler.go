@@ -76,9 +76,14 @@ func (h *ActionHandler) UnplugCable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	previousStatus := point.GetStatusString()
-	if err := point.UnplugCable(); err != nil {
+	if err := h.stationService.Unplug(point); err != nil {
 		writeError(w, http.StatusBadRequest, "UNPLUG_FAILED", err.Error())
 		return
+	}
+
+	// Unplugging under a transaction changes the status, which the CSMS hears.
+	if point.GetStatusString() != previousStatus {
+		h.stationService.TriggerStatusNotification(connectorID)
 	}
 
 	writeJSON(w, http.StatusOK, dto.ActionResponse{

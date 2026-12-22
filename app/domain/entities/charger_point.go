@@ -53,13 +53,19 @@ type ChargerPoint struct {
 	CablePlugged       bool                 `json:"cablePlugged"`
 	MeterQueue         []MeterQueueEntry    `json:"meterQueue,omitempty"`
 
-	profile        ChargingProfile
-	capacityKWh    func() float64
-	onAutoPause    func()
-	behavior       func() ChargingBehaviorSettings
-	stalledUntil   time.Time
-	stopReason     string
-	stopSent       bool
+	profile      ChargingProfile
+	capacityKWh  func() float64
+	onAutoPause  func()
+	behavior     func() ChargingBehaviorSettings
+	stalledUntil time.Time
+	stopReason   string
+	stopSent     bool
+	// beforeFault is the status a fault interrupted.
+	beforeFault ConnectorStatus
+	// evGone is set while the car is unplugged in the middle of a transaction,
+	// and locked while the connector keeps hold of its cable.
+	evGone         bool
+	locked         bool
 	profileChanged chan struct{}
 	session        uint64
 	stop           chan struct{}
@@ -143,14 +149,6 @@ func (point *ChargerPoint) StopReason() string {
 	return point.stopReason
 }
 
-// DisconnectEV ends the running charge because the car went away.
-func (point *ChargerPoint) DisconnectEV() {
-	defer point.lock()()
-	point.CablePlugged = false
-	point.stopReason = "EVDisconnected"
-	point.finishLocked()
-}
-
 // PowerW is the power being delivered, known only when a power is configured.
 func (point *ChargerPoint) PowerW() (float64, bool) {
 	defer point.lock()()
@@ -192,6 +190,9 @@ func (point *ChargerPoint) SetStatus(status ConnectorStatus) error {
 }
 
 func (point *ChargerPoint) setStatusLocked(status ConnectorStatus) {
+	if status == StatusFaulted && point.Status != StatusFaulted {
+		point.beforeFault = point.Status
+	}
 	point.Status = status
 
 	if status == StatusAvailable {
@@ -199,6 +200,12 @@ func (point *ChargerPoint) setStatusLocked(status ConnectorStatus) {
 		point.ErrorCode = ErrorNoError
 		point.ErrorInfo = ""
 		point.VendorErrorCode = ""
+		point.evGone = false
+		point.locked = false
+		if !point.CablePlugged {
+			// The battery left with the car.
+			point.Soc = 0
+		}
 	}
 }
 
@@ -239,6 +246,7 @@ func (point *ChargerPoint) setTransactionLocked(transactionId int) error {
 
 	point.CurrentTransaction = transactionId
 	point.stopSent = false
+	point.evGone = false
 	return nil
 }
 
@@ -364,7 +372,14 @@ func (point *ChargerPoint) startChargingLocked(tx TransactionSettings) {
 	point.ReservationIdTag = ""
 	point.ReservationExpiry = time.Time{}
 
+	faulted := point.Status == StatusFaulted
 	point.setStatusLocked(StatusCharging)
+	if point.evGone {
+		point.Status = StatusSuspendedEV
+	}
+	if faulted {
+		point.setStatusLocked(StatusFaulted)
+	}
 	point.stopReason = ""
 	point.stopEngineLocked()
 	point.session++
@@ -552,21 +567,35 @@ func (point *ChargerPoint) Shutdown() {
 // SetFault sets a fault on the connector
 func (point *ChargerPoint) SetFault(errorCode ChargePointErrorCode, info string, vendorCode string) error {
 	defer point.lock()()
-	point.Status = StatusFaulted
+	point.setStatusLocked(StatusFaulted)
 	point.ErrorCode = errorCode
 	point.ErrorInfo = info
 	point.VendorErrorCode = vendorCode
 	return nil
 }
 
-// ClearFault clears the fault and returns to Available
+// ClearFault clears the fault. An idle connector becomes Available; one with a
+// transaction goes back to what the fault interrupted.
 func (point *ChargerPoint) ClearFault() error {
 	defer point.lock()()
 	if point.Status != StatusFaulted {
 		return errors.New("connector is not in faulted state")
 	}
 
-	point.Status = StatusAvailable
+	restored := StatusAvailable
+	if point.CurrentTransaction != 0 {
+		switch point.beforeFault {
+		case StatusPreparing, StatusCharging, StatusSuspendedEV, StatusSuspendedEVSE, StatusFinishing:
+			restored = point.beforeFault
+		default:
+			restored = StatusFinishing
+			if point.stop != nil {
+				restored = StatusCharging
+			}
+		}
+	}
+
+	point.Status = restored
 	point.ErrorCode = ErrorNoError
 	point.ErrorInfo = ""
 	point.VendorErrorCode = ""
@@ -641,34 +670,90 @@ func (point *ChargerPoint) SetAvailable() error {
 	return nil
 }
 
-// PlugCable simulates plugging in the cable
+// PlugCable simulates plugging in the cable. Bringing the car back to a
+// transaction that was waiting for it resumes the charge.
 func (point *ChargerPoint) PlugCable() error {
 	defer point.lock()()
-	if point.CablePlugged {
+	returning := point.evGone && point.CurrentTransaction != 0 && point.Status == StatusSuspendedEV
+	if point.CablePlugged && !returning {
 		return errors.New("cable already plugged")
 	}
 
 	point.CablePlugged = true
+	if returning {
+		point.evGone = false
+		point.locked = false
+		point.Status = StatusCharging
+	}
 	return nil
 }
 
-// UnplugCable simulates unplugging the cable
+// UnplugCable takes the cable out, whatever the charger is doing.
 func (point *ChargerPoint) UnplugCable() error {
 	defer point.lock()()
 	if !point.CablePlugged {
 		return errors.New("cable not plugged")
 	}
+	point.removeCableLocked()
+	return nil
+}
 
+func (point *ChargerPoint) removeCableLocked() {
 	point.CablePlugged = false
+	wasLocked := point.locked
+	point.locked = false
 	if point.CurrentTransaction != 0 {
-		return nil
+		return
 	}
 	// The battery belongs to the EV: once the car leaves, its state of charge
 	// leaves with it. Without this reset the last session's SoC (often 100%)
 	// lingers on the UI with no vehicle present.
 	point.Soc = 0
 	point.MeterValue = 0
+	if wasLocked {
+		point.setStatusLocked(StatusAvailable)
+	}
+}
+
+// Unplug is the car's side pulling the cable. Under a transaction it follows
+// the two OCPP keys: stop ends the transaction, otherwise it waits suspended;
+// unlock lets go of the cable, otherwise the connector keeps it.
+func (point *ChargerPoint) Unplug(stop, unlock bool) error {
+	defer point.lock()()
+	open := point.openTransactionLocked()
+	switch {
+	case !point.CablePlugged || (open && point.evGone):
+		return errors.New("cable not plugged")
+	case open && point.locked:
+		return errors.New("cable is locked until the transaction ends")
+	case !open || point.Status == StatusFinishing:
+		point.removeCableLocked()
+		return nil
+	}
+
+	point.evGone = true
+	if unlock {
+		point.CablePlugged = false
+	} else {
+		point.locked = true
+	}
+	if stop {
+		point.stopReason = "EVDisconnected"
+		point.finishLocked()
+		return nil
+	}
+	if point.Status == StatusFaulted {
+		point.beforeFault = StatusSuspendedEV
+		return nil
+	}
+	point.Status = StatusSuspendedEV
 	return nil
+}
+
+// Locked reports a cable the connector has not let go of.
+func (point *ChargerPoint) Locked() bool {
+	defer point.lock()()
+	return point.locked
 }
 
 // IsReservationExpired checks if the current reservation has expired
@@ -718,6 +803,9 @@ func (point *ChargerPoint) ResumeCharging() error {
 	defer point.lock()()
 	if point.Status != StatusSuspendedEV && point.Status != StatusSuspendedEVSE {
 		return errors.New("not in suspended state")
+	}
+	if point.evGone {
+		return errors.New("the car is unplugged")
 	}
 
 	point.Status = StatusCharging
