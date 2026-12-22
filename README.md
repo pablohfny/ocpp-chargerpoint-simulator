@@ -68,11 +68,17 @@ be re-owned once: `chown -R 10001:10001` on its contents.
   DNS rebinding. OCPI receiver routes are exempt because they check their own
   token.
 - There are no CORS headers. State-changing requests whose `Origin` (or
-  `Referer`) is another host are refused, except with a valid bearer token. A
+  `Referer`) is another host are refused, unless they carry a bearer header. A
   reverse proxy must therefore pass the original `Host` through.
-- Ten failed logins per minute from one address turn further failures into
-  `429`. A valid credential is never throttled, so this slows nothing but the
-  noise: rely on long random secrets. OCPI receiver routes count separately.
+- Failed logins are limited per address. A valid credential always succeeds.
+  After 10 failures in a minute the address is tarpitted: each of its
+  authentication attempts, right or wrong, waits its turn and then 1 s before
+  being checked, so guessing is held to about one attempt per second and a wrong
+  one still gets `401`. Whoever shares the address is slowed, not refused,
+  unless 10 attempts from it (200 overall) are already waiting; further ones get
+  `429` unchecked. OCPI receiver routes keep their own count under the same
+  rules. Behind a proxy set `SIM_TRUST_PROXY=true`, or everyone shares one
+  address.
 - Field lengths follow OCPP 1.6 (idTag 20, info and vendorErrorCode 50, key 50,
   value 500, vendor and model 20), for API requests (`400`) and CSMS calls
   (CALLERROR `PropertyConstraintViolation`). Frames from the CSMS are limited to
