@@ -157,6 +157,7 @@ export function createBench(root) {
             notes.push(`Reserva ${c.reservationId} para ${c.reservationIdTag}` +
                 (c.reservationExpiry ? ` até ${clock(c.reservationExpiry)}` : ''));
         }
+        if (c.currentTransaction && !c.cablePlugged && c.status === 'SuspendedEV') notes.push('Veículo desconectado, transação aberta');
         if (c.currentIdTag) notes.push(`idTag ${c.currentIdTag}`);
         if (c.meterQueueSize) notes.push(`${c.meterQueueSize} leituras na fila`);
         setText(card.note, notes.join(' | '));
