@@ -10,12 +10,14 @@ const KIND = { 2: 'pedido', 3: 'resposta', 4: 'erro' };
 function parse(entry) {
     let frame = null;
     try { frame = JSON.parse(entry.raw); } catch { /* malformed frames are shown as they are */ }
-    const type = Array.isArray(frame) ? frame[0] : 0;
-    const payload = type === 2 ? frame[3] : type === 3 ? frame[2] : type === 4 ? frame.slice(2) : entry.raw;
+    // Frames over the backend's limit arrive cut, so only the leading type survives.
+    const truncated = /\.\.\.\[truncated, \d+ bytes\]$/.test(entry.raw);
+    const type = Array.isArray(frame) ? frame[0] : Number(/^\s*\[\s*([234])\s*,/.exec(entry.raw)?.[1] || 0);
+    const payload = !frame ? entry.raw : type === 2 ? frame[3] : type === 3 ? frame[2] : type === 4 ? frame.slice(2) : entry.raw;
     const outgoing = entry.direction === 'outgoing';
     // A request and its answer travel in opposite directions under one id.
     const requestOutgoing = type === 2 ? outgoing : !outgoing;
-    return { entry, type, payload, outgoing, key: `${requestOutgoing ? 'o' : 'i'}:${entry.messageId}` };
+    return { entry, type, payload, truncated, outgoing, key: `${requestOutgoing ? 'o' : 'i'}:${entry.messageId}` };
 }
 
 /** verdict is the status a response carries, when it has one. */
@@ -155,8 +157,10 @@ export function createTrace(root) {
                     () => setText(note, 'Copiado'), (error) => setText(note, error.message)), { class: 'small' });
                 replace(detail,
                     h('p', { class: 'mono hint', text: `${item.outgoing ? 'Carregador → servidor' : 'Servidor → carregador'} | id ${entry.messageId}` }),
+                    item.truncated ? h('p', { class: 'hint', text: 'Quadro grande demais: o simulador guardou só o começo.' }) : null,
                     h('pre', { text: pretty(item.payload) }),
-                    h('div', { class: 'row tight' }, copy('Copiar JSON', pretty(item.payload)), copy('Copiar quadro', entry.raw), note));
+                    h('div', { class: 'row tight' },
+                        item.truncated ? null : copy('Copiar JSON', pretty(item.payload)), copy('Copiar quadro', entry.raw), note));
             }
             detail.hidden = !open;
             toggle.setAttribute('aria-expanded', String(open));

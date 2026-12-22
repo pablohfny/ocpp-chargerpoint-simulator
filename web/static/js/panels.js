@@ -241,7 +241,7 @@ function configKeys(ctx) {
     filter.addEventListener('input', applyFilter);
 
     function buildRow(item) {
-        const input = h('input', { value: item.value, readOnly: item.readonly, 'aria-label': item.key, spellcheck: false });
+        const input = h('input', { value: item.value, readOnly: item.readonly, 'aria-label': item.key, spellcheck: false, maxLength: 500 });
         let saved = item.value;
         const save = button('Salvar', () => commit(), { class: 'small' });
         const sync = () => { save.hidden = item.readonly || input.value === saved; };
